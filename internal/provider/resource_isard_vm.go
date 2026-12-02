@@ -7,6 +7,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/float64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -69,6 +71,9 @@ func (r *vmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "Descripción del desktop (máximo 255 caracteres)",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"template_id": schema.StringAttribute{
 				Required:            true,
@@ -78,11 +83,17 @@ func (r *vmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "N\u00famero de CPUs virtuales (por defecto usa el del template)",
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"memory": schema.Float64Attribute{
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "Memoria RAM en GB (por defecto usa la del template)",
+				PlanModifiers: []planmodifier.Float64{
+					float64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"network_interfaces": schema.ListAttribute{
 				ElementType:         types.StringType,
@@ -215,8 +226,28 @@ func (r *vmResource) Create(ctx context.Context, req resource.CreateRequest, res
 	// Actualizar el plan con el ID devuelto por la API
 	plan.ID = types.StringValue(desktopID)
 
-	// No leer valores de hardware - la API devuelve valores del template
-	// Mantener los valores del plan de Terraform
+	// vcpus, memory y description son Optional+Computed: si no se especificaron, el plan los
+	// deja como desconocidos y hay que resolverlos con los valores reales del
+	// desktop (heredados del template), o Terraform rechaza el resultado.
+	if plan.VCPUs.IsUnknown() || plan.Memory.IsUnknown() || plan.Description.IsUnknown() {
+		desktop, err := r.client.GetDesktop(desktopID)
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error leyendo el desktop creado",
+				fmt.Sprintf("El desktop %s se creó pero no se pudo leer su hardware: %s", desktopID, err.Error()),
+			)
+			return
+		}
+		if plan.VCPUs.IsUnknown() {
+			plan.VCPUs = types.Int64Value(desktop.VCPUs)
+		}
+		if plan.Memory.IsUnknown() {
+			plan.Memory = types.Float64Value(desktop.Memory)
+		}
+		if plan.Description.IsUnknown() {
+			plan.Description = types.StringValue(desktop.Description)
+		}
+	}
 
 	// Escribir el estado
 	diags = resp.State.Set(ctx, plan)
@@ -250,7 +281,11 @@ func (r *vmResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 	// Actualizar el estado con los valores de la API
 	state.Name = types.StringValue(desktop.Name)
 	state.Description = types.StringValue(desktop.Description)
-	state.TemplateID = types.StringValue(desktop.TemplateID)
+	// /domain/info no siempre incluye create_dict.origin: conservar el valor
+	// del estado si la API no devuelve el template
+	if desktop.TemplateID != "" {
+		state.TemplateID = types.StringValue(desktop.TemplateID)
+	}
 
 	// No actualizar hardware - la API devuelve valores del template, no los configurados
 	// Mantener los valores del estado de Terraform

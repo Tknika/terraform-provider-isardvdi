@@ -115,6 +115,73 @@ func (r *deploymentResource) startAndWaitForIPs(deploymentID string, timeoutSeco
 	return desktopsToTerraformList(desktops)
 }
 
+// completeUpdatePayload completa updateData con los campos que la API de
+// edición exige y que el plan no gestiona, tomándolos de /deployment/info/{id}.
+func (r *deploymentResource) completeUpdatePayload(deploymentID string, updateData map[string]interface{}, userPermissions []string) error {
+	info, err := r.client.GetDeploymentInfo(deploymentID)
+	if err != nil {
+		return err
+	}
+
+	// hardware: el actual (interfaces como lista de IDs) + cambios del plan
+	hardware := map[string]interface{}{}
+	if current, ok := info["hardware"].(map[string]interface{}); ok {
+		for k, v := range current {
+			hardware[k] = v
+		}
+		if ifaces, ok := current["interfaces"].([]interface{}); ok {
+			ids := make([]string, 0, len(ifaces))
+			for _, iface := range ifaces {
+				switch v := iface.(type) {
+				case map[string]interface{}:
+					if id, ok := v["id"].(string); ok {
+						ids = append(ids, id)
+					}
+				case string:
+					ids = append(ids, v)
+				}
+			}
+			hardware["interfaces"] = ids
+		}
+	}
+	if planned, ok := updateData["hardware"].(map[string]interface{}); ok {
+		for k, v := range planned {
+			hardware[k] = v
+		}
+	}
+	if reservables, ok := info["reservables"].(map[string]interface{}); ok {
+		hardware["reservables"] = reservables
+	} else {
+		hardware["reservables"] = map[string]interface{}{"vgpus": nil}
+	}
+	updateData["hardware"] = hardware
+
+	// guest_properties: las actuales, sustituyendo los viewers si el plan los define
+	guestProps := map[string]interface{}{}
+	if current, ok := info["guest_properties"].(map[string]interface{}); ok {
+		for k, v := range current {
+			guestProps[k] = v
+		}
+	}
+	if planned, ok := updateData["guest_properties"].(map[string]interface{}); ok {
+		for k, v := range planned {
+			guestProps[k] = v
+		}
+	}
+	updateData["guest_properties"] = guestProps
+
+	if image, ok := info["image"]; ok && image != nil {
+		updateData["image"] = image
+	}
+
+	if userPermissions == nil {
+		userPermissions = []string{}
+	}
+	updateData["user_permissions"] = userPermissions
+
+	return nil
+}
+
 // Metadata returns the resource type name.
 func (r *deploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_deployment"
@@ -479,6 +546,11 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 		}
 		plan.Visible = types.BoolValue(deployment.Visible)
 	}
+	// description es Optional+Computed: si no se especificó y la API no la
+	// devuelve, no puede quedar unknown tras el apply
+	if plan.Description.IsUnknown() {
+		plan.Description = types.StringValue("")
+	}
 
 	// Los valores de hardware (vcpus, memory, network_interfaces) ya están en el plan
 	// por los defaults del schema o por los valores especificados por el usuario
@@ -523,7 +595,14 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 	state.Name = types.StringValue(deployment.Name)
 	state.Description = types.StringValue(deployment.Description)
 	state.DesktopName = types.StringValue(deployment.DesktopName)
-	state.TemplateID = types.StringValue(deployment.TemplateID)
+	// GET /deployment/{id} devuelve el NOMBRE del template en "template";
+	// el ID solo viene en /deployment/info/{id}. Si no se puede obtener,
+	// se conserva el valor del estado para no forzar un reemplazo.
+	if info, err := r.client.GetDeploymentInfo(state.ID.ValueString()); err == nil {
+		if tplID, ok := info["template"].(string); ok && tplID != "" {
+			state.TemplateID = types.StringValue(tplID)
+		}
+	}
 	state.Visible = types.BoolValue(deployment.Visible)
 
 	// Actualizar allowed
@@ -535,46 +614,26 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 				// Construir el objeto allowed para terraform
 				allowedAttrs := make(map[string]attr.Value)
 				
-				if roles, ok := allowedMap["roles"].([]interface{}); ok {
-					rolesList := make([]attr.Value, len(roles))
-					for i, role := range roles {
-						rolesList[i] = types.StringValue(fmt.Sprintf("%v", role))
-					}
-					allowedAttrs["roles"] = types.ListValueMust(types.StringType, rolesList)
-				} else {
-					allowedAttrs["roles"] = types.ListNull(types.StringType)
+				// La API usa false para "sin restricción": en ese caso se conserva
+				// lo que hubiera en el estado ([] o null) para evitar diffs espurios.
+				var prevAllowed map[string]attr.Value
+				if !state.Allowed.IsNull() && !state.Allowed.IsUnknown() {
+					prevAllowed = state.Allowed.Attributes()
 				}
-				
-				if categories, ok := allowedMap["categories"].([]interface{}); ok {
-					categoriesList := make([]attr.Value, len(categories))
-					for i, cat := range categories {
-						categoriesList[i] = types.StringValue(fmt.Sprintf("%v", cat))
+				for _, key := range []string{"roles", "categories", "groups", "users"} {
+					if items, ok := allowedMap[key].([]interface{}); ok {
+						list := make([]attr.Value, len(items))
+						for i, item := range items {
+							list[i] = types.StringValue(fmt.Sprintf("%v", item))
+						}
+						allowedAttrs[key] = types.ListValueMust(types.StringType, list)
+					} else if prev, ok := prevAllowed[key].(types.List); ok && !prev.IsNull() && len(prev.Elements()) == 0 {
+						allowedAttrs[key] = prev
+					} else {
+						allowedAttrs[key] = types.ListNull(types.StringType)
 					}
-					allowedAttrs["categories"] = types.ListValueMust(types.StringType, categoriesList)
-				} else {
-					allowedAttrs["categories"] = types.ListNull(types.StringType)
 				}
-				
-				if groups, ok := allowedMap["groups"].([]interface{}); ok {
-					groupsList := make([]attr.Value, len(groups))
-					for i, group := range groups {
-						groupsList[i] = types.StringValue(fmt.Sprintf("%v", group))
-					}
-					allowedAttrs["groups"] = types.ListValueMust(types.StringType, groupsList)
-				} else {
-					allowedAttrs["groups"] = types.ListNull(types.StringType)
-				}
-				
-				if users, ok := allowedMap["users"].([]interface{}); ok {
-					usersList := make([]attr.Value, len(users))
-					for i, user := range users {
-						usersList[i] = types.StringValue(fmt.Sprintf("%v", user))
-					}
-					allowedAttrs["users"] = types.ListValueMust(types.StringType, usersList)
-				} else {
-					allowedAttrs["users"] = types.ListNull(types.StringType)
-				}
-				
+
 				allowedType := types.ObjectType{
 					AttrTypes: map[string]attr.Type{
 						"roles":      types.ListType{ElemType: types.StringType},
@@ -718,15 +777,30 @@ func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequ
 			diags := plan.NetworkInterfaces.ElementsAs(ctx, &interfaces, false)
 			resp.Diagnostics.Append(diags...)
 			if !resp.Diagnostics.HasError() && len(interfaces) > 0 {
-				interfacesList := make([]map[string]interface{}, len(interfaces))
-				for i, iface := range interfaces {
-					interfacesList[i] = map[string]interface{}{"id": iface}
-				}
-				hardware["interfaces"] = interfacesList
+				// La API de edición espera una lista de IDs (strings), igual que en la creación
+				hardware["interfaces"] = interfaces
 			}
 		}
 		
 		updateData["hardware"] = hardware
+	}
+
+	// El endpoint de edición de Isard exige el deployment completo
+	// (hardware.reservables, guest_properties, image, user_permissions...):
+	// partir de la configuración actual y superponer los cambios del plan.
+	var userPermissions []string
+	if !plan.UserPermissions.IsNull() && !plan.UserPermissions.IsUnknown() {
+		resp.Diagnostics.Append(plan.UserPermissions.ElementsAs(ctx, &userPermissions, false)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := r.completeUpdatePayload(plan.ID.ValueString(), updateData, userPermissions); err != nil {
+		resp.Diagnostics.AddError(
+			"Error actualizando el deployment",
+			fmt.Sprintf("No se pudo leer la configuración actual del deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
+		)
+		return
 	}
 
 	// Actualizar el deployment usando la API

@@ -332,27 +332,52 @@ func (c *Client) UpdateDeployment(deploymentID string, updateData map[string]int
 		return fmt.Errorf("error codificando JSON: %w", err)
 	}
 
-	req, err := http.NewRequest("PUT", reqURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("error creando la petición PUT: %w", err)
+	put := func() (int, []byte, error) {
+		req, err := http.NewRequest("PUT", reqURL, bytes.NewBuffer(jsonData))
+		if err != nil {
+			return 0, nil, fmt.Errorf("error creando la petición PUT: %w", err)
+		}
+
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		req.Header.Set("Content-Type", "application/json")
+
+		res, err := c.HTTPClient.Do(req)
+		if err != nil {
+			return 0, nil, fmt.Errorf("error ejecutando PUT: %w", err)
+		}
+		defer res.Body.Close()
+
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			return 0, nil, fmt.Errorf("error leyendo respuesta: %w", err)
+		}
+		return res.StatusCode, body, nil
 	}
 
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
+	status, body, err := put()
 	if err != nil {
-		return fmt.Errorf("error ejecutando PUT: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error leyendo respuesta: %w", err)
+		return err
 	}
 
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("error actualizando deployment (status %d): %s", res.StatusCode, string(body))
+	// Isard no permite editar un deployment con desktops arrancados (428):
+	// detenerlos, esperar y reintentar, igual que en DeleteDeployment.
+	// Los desktops quedan parados; el llamante decide si volver a arrancarlos.
+	if status == http.StatusPreconditionRequired {
+		if stopErr := c.StopDeployment(deploymentID); stopErr != nil {
+			return fmt.Errorf("error actualizando deployment (status %d): %s (intento detener VMs falló: %v)", status, string(body), stopErr)
+		}
+		if waitErr := c.WaitForDeploymentStopped(deploymentID, 120); waitErr != nil {
+			return fmt.Errorf("error actualizando deployment: las VMs no se detuvieron a tiempo: %w", waitErr)
+		}
+
+		status, body, err = put()
+		if err != nil {
+			return err
+		}
+	}
+
+	if status != http.StatusOK {
+		return fmt.Errorf("error actualizando deployment (status %d): %s", status, string(body))
 	}
 
 	return nil
