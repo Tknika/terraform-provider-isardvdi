@@ -415,7 +415,14 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 	state.Name = types.StringValue(deployment.Name)
 	state.Description = types.StringValue(deployment.Description)
 	state.DesktopName = types.StringValue(deployment.DesktopName)
-	state.TemplateID = types.StringValue(deployment.TemplateID)
+	// GET /deployment/{id} devuelve el NOMBRE del template en "template";
+	// el ID solo viene en /deployment/info/{id}. Si no se puede obtener,
+	// se conserva el valor del estado para no forzar un reemplazo.
+	if info, err := r.client.GetDeploymentInfo(state.ID.ValueString()); err == nil {
+		if tplID, ok := info["template"].(string); ok && tplID != "" {
+			state.TemplateID = types.StringValue(tplID)
+		}
+	}
 	state.Visible = types.BoolValue(deployment.Visible)
 
 	// Actualizar allowed
@@ -427,46 +434,26 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 				// Construir el objeto allowed para terraform
 				allowedAttrs := make(map[string]attr.Value)
 				
-				if roles, ok := allowedMap["roles"].([]interface{}); ok {
-					rolesList := make([]attr.Value, len(roles))
-					for i, role := range roles {
-						rolesList[i] = types.StringValue(fmt.Sprintf("%v", role))
-					}
-					allowedAttrs["roles"] = types.ListValueMust(types.StringType, rolesList)
-				} else {
-					allowedAttrs["roles"] = types.ListNull(types.StringType)
+				// La API usa false para "sin restricción": en ese caso se conserva
+				// lo que hubiera en el estado ([] o null) para evitar diffs espurios.
+				var prevAllowed map[string]attr.Value
+				if !state.Allowed.IsNull() && !state.Allowed.IsUnknown() {
+					prevAllowed = state.Allowed.Attributes()
 				}
-				
-				if categories, ok := allowedMap["categories"].([]interface{}); ok {
-					categoriesList := make([]attr.Value, len(categories))
-					for i, cat := range categories {
-						categoriesList[i] = types.StringValue(fmt.Sprintf("%v", cat))
+				for _, key := range []string{"roles", "categories", "groups", "users"} {
+					if items, ok := allowedMap[key].([]interface{}); ok {
+						list := make([]attr.Value, len(items))
+						for i, item := range items {
+							list[i] = types.StringValue(fmt.Sprintf("%v", item))
+						}
+						allowedAttrs[key] = types.ListValueMust(types.StringType, list)
+					} else if prev, ok := prevAllowed[key].(types.List); ok && !prev.IsNull() && len(prev.Elements()) == 0 {
+						allowedAttrs[key] = prev
+					} else {
+						allowedAttrs[key] = types.ListNull(types.StringType)
 					}
-					allowedAttrs["categories"] = types.ListValueMust(types.StringType, categoriesList)
-				} else {
-					allowedAttrs["categories"] = types.ListNull(types.StringType)
 				}
-				
-				if groups, ok := allowedMap["groups"].([]interface{}); ok {
-					groupsList := make([]attr.Value, len(groups))
-					for i, group := range groups {
-						groupsList[i] = types.StringValue(fmt.Sprintf("%v", group))
-					}
-					allowedAttrs["groups"] = types.ListValueMust(types.StringType, groupsList)
-				} else {
-					allowedAttrs["groups"] = types.ListNull(types.StringType)
-				}
-				
-				if users, ok := allowedMap["users"].([]interface{}); ok {
-					usersList := make([]attr.Value, len(users))
-					for i, user := range users {
-						usersList[i] = types.StringValue(fmt.Sprintf("%v", user))
-					}
-					allowedAttrs["users"] = types.ListValueMust(types.StringType, usersList)
-				} else {
-					allowedAttrs["users"] = types.ListNull(types.StringType)
-				}
-				
+
 				allowedType := types.ObjectType{
 					AttrTypes: map[string]attr.Type{
 						"roles":      types.ListType{ElemType: types.StringType},
