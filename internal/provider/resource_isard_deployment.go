@@ -53,6 +53,73 @@ type deploymentResourceModel struct {
 	ForceStopOnDestroy types.Bool   `tfsdk:"force_stop_on_destroy"`
 }
 
+// completeUpdatePayload completa updateData con los campos que la API de
+// edición exige y que el plan no gestiona, tomándolos de /deployment/info/{id}.
+func (r *deploymentResource) completeUpdatePayload(deploymentID string, updateData map[string]interface{}, userPermissions []string) error {
+	info, err := r.client.GetDeploymentInfo(deploymentID)
+	if err != nil {
+		return err
+	}
+
+	// hardware: el actual (interfaces como lista de IDs) + cambios del plan
+	hardware := map[string]interface{}{}
+	if current, ok := info["hardware"].(map[string]interface{}); ok {
+		for k, v := range current {
+			hardware[k] = v
+		}
+		if ifaces, ok := current["interfaces"].([]interface{}); ok {
+			ids := make([]string, 0, len(ifaces))
+			for _, iface := range ifaces {
+				switch v := iface.(type) {
+				case map[string]interface{}:
+					if id, ok := v["id"].(string); ok {
+						ids = append(ids, id)
+					}
+				case string:
+					ids = append(ids, v)
+				}
+			}
+			hardware["interfaces"] = ids
+		}
+	}
+	if planned, ok := updateData["hardware"].(map[string]interface{}); ok {
+		for k, v := range planned {
+			hardware[k] = v
+		}
+	}
+	if reservables, ok := info["reservables"].(map[string]interface{}); ok {
+		hardware["reservables"] = reservables
+	} else {
+		hardware["reservables"] = map[string]interface{}{"vgpus": nil}
+	}
+	updateData["hardware"] = hardware
+
+	// guest_properties: las actuales, sustituyendo los viewers si el plan los define
+	guestProps := map[string]interface{}{}
+	if current, ok := info["guest_properties"].(map[string]interface{}); ok {
+		for k, v := range current {
+			guestProps[k] = v
+		}
+	}
+	if planned, ok := updateData["guest_properties"].(map[string]interface{}); ok {
+		for k, v := range planned {
+			guestProps[k] = v
+		}
+	}
+	updateData["guest_properties"] = guestProps
+
+	if image, ok := info["image"]; ok && image != nil {
+		updateData["image"] = image
+	}
+
+	if userPermissions == nil {
+		userPermissions = []string{}
+	}
+	updateData["user_permissions"] = userPermissions
+
+	return nil
+}
+
 // Metadata returns the resource type name.
 func (r *deploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_deployment"
@@ -377,6 +444,11 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 		}
 		plan.Visible = types.BoolValue(deployment.Visible)
 	}
+	// description es Optional+Computed: si no se especificó y la API no la
+	// devuelve, no puede quedar unknown tras el apply
+	if plan.Description.IsUnknown() {
+		plan.Description = types.StringValue("")
+	}
 
 	// Los valores de hardware (vcpus, memory, network_interfaces) ya están en el plan
 	// por los defaults del schema o por los valores especificados por el usuario
@@ -575,15 +647,30 @@ func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequ
 			diags := plan.NetworkInterfaces.ElementsAs(ctx, &interfaces, false)
 			resp.Diagnostics.Append(diags...)
 			if !resp.Diagnostics.HasError() && len(interfaces) > 0 {
-				interfacesList := make([]map[string]interface{}, len(interfaces))
-				for i, iface := range interfaces {
-					interfacesList[i] = map[string]interface{}{"id": iface}
-				}
-				hardware["interfaces"] = interfacesList
+				// La API de edición espera una lista de IDs (strings), igual que en la creación
+				hardware["interfaces"] = interfaces
 			}
 		}
 		
 		updateData["hardware"] = hardware
+	}
+
+	// El endpoint de edición de Isard exige el deployment completo
+	// (hardware.reservables, guest_properties, image, user_permissions...):
+	// partir de la configuración actual y superponer los cambios del plan.
+	var userPermissions []string
+	if !plan.UserPermissions.IsNull() && !plan.UserPermissions.IsUnknown() {
+		resp.Diagnostics.Append(plan.UserPermissions.ElementsAs(ctx, &userPermissions, false)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := r.completeUpdatePayload(plan.ID.ValueString(), updateData, userPermissions); err != nil {
+		resp.Diagnostics.AddError(
+			"Error actualizando el deployment",
+			fmt.Sprintf("No se pudo leer la configuración actual del deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
+		)
+		return
 	}
 
 	// Actualizar el deployment usando la API
