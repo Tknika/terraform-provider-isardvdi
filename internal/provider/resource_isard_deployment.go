@@ -513,13 +513,27 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 					prevAllowed = state.Allowed.Attributes()
 				}
 				for _, key := range []string{"roles", "categories", "groups", "users"} {
+					var values []string
 					if items, ok := allowedMap[key].([]interface{}); ok {
-						list := make([]attr.Value, len(items))
-						for i, item := range items {
-							list[i] = types.StringValue(fmt.Sprintf("%v", item))
+						for _, item := range items {
+							values = append(values, fmt.Sprintf("%v", item))
+						}
+					}
+					prev, hasPrev := prevAllowed[key].(types.List)
+
+					// Isard añade siempre al propietario del deployment a allowed.users,
+					// aunque no se pida. Se descarta salvo que ya estuviera en el estado.
+					if key == "users" && deployment.User != "" && !listContains(prev, deployment.User) {
+						values = removeString(values, deployment.User)
+					}
+
+					if len(values) > 0 {
+						list := make([]attr.Value, len(values))
+						for i, v := range values {
+							list[i] = types.StringValue(v)
 						}
 						allowedAttrs[key] = types.ListValueMust(types.StringType, list)
-					} else if prev, ok := prevAllowed[key].(types.List); ok && !prev.IsNull() && len(prev.Elements()) == 0 {
+					} else if hasPrev && !prev.IsNull() && len(prev.Elements()) == 0 {
 						allowedAttrs[key] = prev
 					} else {
 						allowedAttrs[key] = types.ListNull(types.StringType)
@@ -728,4 +742,28 @@ func (r *deploymentResource) Delete(ctx context.Context, req resource.DeleteRequ
 	}
 
 	// El estado se elimina automáticamente si la función termina sin errores
+}
+
+// listContains indica si una lista de strings de Terraform contiene value.
+func listContains(list types.List, value string) bool {
+	if list.IsNull() || list.IsUnknown() {
+		return false
+	}
+	for _, e := range list.Elements() {
+		if sv, ok := e.(types.String); ok && sv.ValueString() == value {
+			return true
+		}
+	}
+	return false
+}
+
+// removeString devuelve values sin las apariciones de value.
+func removeString(values []string, value string) []string {
+	out := values[:0]
+	for _, v := range values {
+		if v != value {
+			out = append(out, v)
+		}
+	}
+	return out
 }
