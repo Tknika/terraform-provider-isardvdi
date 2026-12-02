@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -85,6 +87,32 @@ func desktopsToTerraformList(desktops []client.DeploymentDesktop) types.List {
 		})
 	}
 	return types.ListValueMust(desktopObjectType, values)
+}
+
+// startAndWaitForIPs arranca el deployment y espera a que sus desktops tengan IP.
+// Nunca añade errores, solo warnings: el deployment ya existe en Isard, y si la
+// operación fallara con error Terraform no guardaría su ID en el estado
+// (Create) y el deployment quedaría huérfano.
+func (r *deploymentResource) startAndWaitForIPs(deploymentID string, timeoutSeconds int64, diags *diag.Diagnostics) types.List {
+	desktops, pendientes, err := r.client.StartDeploymentAndWaitForIPs(deploymentID, int(timeoutSeconds))
+	if err != nil {
+		diags.AddWarning(
+			"No se pudo obtener la IP de los desktops del deployment",
+			fmt.Sprintf("El deployment (ID: %s) se ha creado/actualizado, pero falló la espera de IPs: %s. "+
+				"La lista desktops se rellenará en el próximo refresh si los desktops están arrancados.", deploymentID, err.Error()),
+		)
+		return emptyDesktopsList()
+	}
+
+	if len(pendientes) > 0 {
+		diags.AddWarning(
+			"Algunos desktops no reportaron IP a tiempo",
+			fmt.Sprintf("Los siguientes desktops del deployment (ID: %s) no tenían IP asignada tras %d segundos: %s",
+				deploymentID, timeoutSeconds, strings.Join(pendientes, ", ")),
+		)
+	}
+
+	return desktopsToTerraformList(desktops)
 }
 
 // Metadata returns the resource type name.
@@ -459,32 +487,7 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 	// Si wait_for_ip es true, arrancar el deployment y esperar a que los desktops reporten IP
 	plan.Desktops = emptyDesktopsList()
 	if plan.WaitForIP.ValueBool() {
-		if err := r.client.StartDeployment(deploymentID); err != nil {
-			resp.Diagnostics.AddError(
-				"Error arrancando el deployment",
-				fmt.Sprintf("No se pudo arrancar el deployment (ID: %s): %s", deploymentID, err.Error()),
-			)
-			return
-		}
-
-		desktops, pendientes, err := r.client.WaitForDeploymentDesktopsIP(deploymentID, int(plan.IPWaitTimeoutSeconds.ValueInt64()))
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Error esperando la IP de los desktops del deployment",
-				fmt.Sprintf("No se pudo obtener el estado del deployment (ID: %s): %s", deploymentID, err.Error()),
-			)
-			return
-		}
-
-		plan.Desktops = desktopsToTerraformList(desktops)
-
-		if len(pendientes) > 0 {
-			resp.Diagnostics.AddWarning(
-				"Algunos desktops no reportaron IP a tiempo",
-				fmt.Sprintf("Los siguientes desktops del deployment (ID: %s) no tenían IP asignada tras %d segundos: %s",
-					deploymentID, plan.IPWaitTimeoutSeconds.ValueInt64(), fmt.Sprint(pendientes)),
-			)
-		}
+		plan.Desktops = r.startAndWaitForIPs(deploymentID, plan.IPWaitTimeoutSeconds.ValueInt64(), &resp.Diagnostics)
 	}
 
 	// Escribir el estado
@@ -739,32 +742,7 @@ func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequ
 	// Si wait_for_ip es true, (re)arrancar el deployment y esperar a que los desktops reporten IP.
 	// Si es false, mantener los desktops que ya había en el state.
 	if plan.WaitForIP.ValueBool() {
-		if err := r.client.StartDeployment(plan.ID.ValueString()); err != nil {
-			resp.Diagnostics.AddError(
-				"Error arrancando el deployment",
-				fmt.Sprintf("No se pudo arrancar el deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
-			)
-			return
-		}
-
-		desktops, pendientes, err := r.client.WaitForDeploymentDesktopsIP(plan.ID.ValueString(), int(plan.IPWaitTimeoutSeconds.ValueInt64()))
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Error esperando la IP de los desktops del deployment",
-				fmt.Sprintf("No se pudo obtener el estado del deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
-			)
-			return
-		}
-
-		plan.Desktops = desktopsToTerraformList(desktops)
-
-		if len(pendientes) > 0 {
-			resp.Diagnostics.AddWarning(
-				"Algunos desktops no reportaron IP a tiempo",
-				fmt.Sprintf("Los siguientes desktops del deployment (ID: %s) no tenían IP asignada tras %d segundos: %s",
-					plan.ID.ValueString(), plan.IPWaitTimeoutSeconds.ValueInt64(), fmt.Sprint(pendientes)),
-			)
-		}
+		plan.Desktops = r.startAndWaitForIPs(plan.ID.ValueString(), plan.IPWaitTimeoutSeconds.ValueInt64(), &resp.Diagnostics)
 	} else {
 		plan.Desktops = state.Desktops
 	}

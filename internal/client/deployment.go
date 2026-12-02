@@ -537,56 +537,66 @@ func (c *Client) WaitForDeploymentStopped(deploymentID string, maxWaitSeconds in
 	}
 }
 
-// WaitForDeploymentDesktopsIP espera hasta que todos los desktops del deployment
-// tengan una IP asignada (típicamente la de wireguard, reportada por el guest
-// una vez arrancado). Si se agota el timeout, no devuelve error: devuelve los
-// desktops obtenidos en la última consulta junto con los nombres/ids de los
-// que todavía no tienen IP, para que el llamante pueda emitir un warning.
-func (c *Client) WaitForDeploymentDesktopsIP(deploymentID string, maxWaitSeconds int) (desktops []DeploymentDesktop, pendientes []string, err error) {
-	checkDesktops := func() ([]DeploymentDesktop, []string, error) {
+// StartDeploymentAndWaitForIPs arranca los desktops de un deployment y espera
+// hasta que todos tengan una IP asignada (típicamente la de wireguard,
+// reportada por el guest una vez arrancado).
+//
+// Justo después de crear un deployment sus desktops pueden no existir todavía
+// o estar aún creándose, y Isard ignora el start de esos desktops sin devolver
+// error. Por eso el start se reintenta periódicamente mientras quede algún
+// desktop en estado Stopped, y la espera no termina mientras no haya desktops.
+//
+// Si se agota el timeout no devuelve error: devuelve los desktops obtenidos en
+// la última consulta junto con los nombres/ids de los que todavía no tienen IP,
+// para que el llamante pueda emitir un warning.
+func (c *Client) StartDeploymentAndWaitForIPs(deploymentID string, maxWaitSeconds int) (desktops []DeploymentDesktop, pendientes []string, err error) {
+	const (
+		pollInterval  = 2 * time.Second
+		retryStartGap = 10 * time.Second
+	)
+
+	deadline := time.Now().Add(time.Duration(maxWaitSeconds) * time.Second)
+	var lastStart time.Time
+	var lastStartErr error
+
+	for {
 		deploymentInfo, err := c.GetDeployment(deploymentID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("error obteniendo información del deployment: %w", err)
 		}
+		desktops = deploymentInfo.Desktops
 
-		var pending []string
-		for _, d := range deploymentInfo.Desktops {
+		pendientes = nil
+		needsStart := false
+		for _, d := range desktops {
 			if len(d.IP) == 0 {
-				pending = append(pending, fmt.Sprintf("%s (%s)", d.Name, d.ID))
+				pendientes = append(pendientes, fmt.Sprintf("%s (%s, %s)", d.Name, d.ID, d.State))
+			}
+			if d.State == "Stopped" {
+				needsStart = true
 			}
 		}
 
-		return deploymentInfo.Desktops, pending, nil
-	}
+		if len(desktops) > 0 && len(pendientes) == 0 {
+			return desktops, nil, nil
+		}
 
-	// Verificar inmediatamente si todos los desktops ya tienen IP (antes de esperar)
-	desktops, pendientes, err = checkDesktops()
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(pendientes) == 0 {
-		return desktops, pendientes, nil
-	}
-
-	// Si no todos tienen IP, esperar con polling
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	timeout := time.After(time.Duration(maxWaitSeconds) * time.Second)
-
-	for {
-		select {
-		case <-timeout:
+		if time.Now().After(deadline) {
+			if len(desktops) == 0 {
+				pendientes = []string{"el deployment no tiene desktops creados todavía"}
+			}
+			if lastStartErr != nil {
+				pendientes = append(pendientes, fmt.Sprintf("último error al arrancar: %s", lastStartErr))
+			}
 			return desktops, pendientes, nil
-		case <-ticker.C:
-			desktops, pendientes, err = checkDesktops()
-			if err != nil {
-				return nil, nil, err
-			}
-			if len(pendientes) == 0 {
-				return desktops, pendientes, nil
-			}
 		}
+
+		if needsStart && time.Since(lastStart) >= retryStartGap {
+			lastStart = time.Now()
+			lastStartErr = c.StartDeployment(deploymentID)
+		}
+
+		time.Sleep(pollInterval)
 	}
 }
 
