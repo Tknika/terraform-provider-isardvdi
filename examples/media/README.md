@@ -47,7 +47,7 @@ El bloque `allowed` es opcional. Si no se especifica:
 Opciones de permisos:
 
 ```hcl
-allowed {
+allowed = {
   # Por roles
   roles = ["admin", "advanced", "user"]
   
@@ -101,7 +101,7 @@ resource "isardvdi_media" "restricted_iso" {
   url  = "https://example.com/software.iso"
   kind = "iso"
   
-  allowed {
+  allowed = {
     users = data.isardvdi_users.admins.users[*].id
   }
 }

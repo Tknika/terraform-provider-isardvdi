@@ -20,7 +20,7 @@ resource "isardvdi_deployment" "example" {
   desktop_name = "Desktop Dev"
   visible      = false
 
-  allowed {
+  allowed = {
     groups = ["group-uuid-1", "group-uuid-2"]
   }
 }
@@ -37,7 +37,7 @@ resource "isardvdi_deployment" "custom_hardware" {
   memory     = 8.0
   network_interfaces = ["interface-uuid-1"]
 
-  allowed {
+  allowed = {
     users = ["user-uuid-1", "user-uuid-2"]
   }
 }
@@ -50,7 +50,7 @@ resource "isardvdi_deployment" "category_deployment" {
   desktop_name = "Desktop Estudiante"
   visible      = true
 
-  allowed {
+  allowed = {
     categories = ["category-students-uuid"]
   }
   
@@ -70,7 +70,7 @@ resource "isardvdi_deployment" "network_deployment" {
     "interface-uuid-3"
   ]
 
-  allowed {
+  allowed = {
     groups = ["network-team-uuid"]
     users  = ["admin-user-uuid"]
   }
@@ -87,7 +87,7 @@ resource "isardvdi_deployment" "custom_viewers" {
   # Solo habilitar viewers basados en navegador
   viewers = ["browser_vnc", "browser_rdp"]
 
-  allowed {
+  allowed = {
     groups = ["remote-team-uuid"]
   }
 }
@@ -103,7 +103,7 @@ resource "isardvdi_deployment" "safe_destroy" {
   # Detener todas las VMs antes de eliminar el deployment
   force_stop_on_destroy = true
 
-  allowed {
+  allowed = {
     groups = ["production-team-uuid"]
   }
 }
@@ -122,7 +122,7 @@ resource "isardvdi_deployment" "with_media" {
     "drivers-iso-id"
   ]
 
-  allowed {
+  allowed = {
     groups = ["students-group-uuid"]
   }
 }
@@ -149,7 +149,7 @@ resource "isardvdi_deployment" "windows_deployment" {
     data.isardvdi_medias.installation_iso.medias[0].id
   ] : []
 
-  allowed {
+  allowed = {
     roles = ["admin", "advanced"]
   }
 }
@@ -169,7 +169,7 @@ resource "isardvdi_deployment" "all_viewers" {
     "file_spice"
   ]
 
-  allowed {
+  allowed = {
     users = ["power-user-uuid"]
   }
 }

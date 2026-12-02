@@ -1,3 +1,11 @@
+terraform {
+  required_providers {
+    isardvdi = {
+      source = "registry.terraform.io/tknika/isardvdi"
+    }
+  }
+}
+
 # Ejemplo de uso del recurso isard_qos_net
 
 # Crear un perfil de QoS de red

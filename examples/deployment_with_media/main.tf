@@ -1,16 +1,17 @@
 terraform {
   required_providers {
     isardvdi = {
-      source = "terraform.local/local/isard"
+      source = "registry.terraform.io/tknika/isardvdi"
     }
   }
 }
 
 provider "isardvdi" {
-  host     = "https://localhost"
-  username = "admin"
-  password = "IsardVDI"
-  insecure = true
+  endpoint    = "localhost"
+  auth_method = "form"
+  username    = "admin"
+  password    = "IsardVDI"
+  # ssl_verification = false  # Descomenta para desarrollo con certificados autofirmados
 }
 
 # Ejemplo 1: Deployment con ISO específico
@@ -27,7 +28,7 @@ resource "isardvdi_deployment" "training_with_tools" {
   # Adjuntar ISO de herramientas
   isos = ["tools-iso-id"]
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }
@@ -50,7 +51,7 @@ resource "isardvdi_deployment" "lab_deployment" {
     "tools-iso-id"
   ]
   
-  allowed {
+  allowed = {
     roles  = ["advanced", "user"]
     groups = ["students-group-id"]
   }
@@ -85,7 +86,7 @@ resource "isardvdi_deployment" "windows_deployment" {
     length(data.isardvdi_medias.virtio_drivers.medias) > 0 ? [data.isardvdi_medias.virtio_drivers.medias[0].id] : []
   )
   
-  allowed {
+  allowed = {
     roles = ["admin", "advanced"]
   }
 }
@@ -111,7 +112,7 @@ resource "isardvdi_deployment" "conditional_deployment" {
   
   isos = [data.isardvdi_medias.required_iso.medias[0].id]
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }

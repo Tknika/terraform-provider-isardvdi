@@ -252,10 +252,10 @@ func (r *qosNetResource) Update(ctx context.Context, req resource.UpdateRequest,
 	// Preparar los valores a actualizar
 	var name, description *string
 
-	if !plan.Name.Equal(state.Name) {
-		n := plan.Name.ValueString()
-		name = &n
-	}
+	// La API de actualización exige siempre el nombre (lo usa para comprobar
+	// duplicados) y responde 500 si falta
+	n := plan.Name.ValueString()
+	name = &n
 
 	if !plan.Description.Equal(state.Description) {
 		d := plan.Description.ValueString()

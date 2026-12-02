@@ -33,6 +33,7 @@ type DeploymentInfo struct {
 	Description     string                 `json:"description"`
 	DesktopName     string                 `json:"desktop_name"`
 	Visible         bool                   `json:"visible"`
+	User            string                 `json:"user"` // propietario
 	TemplateID      string                 `json:"template"`
 	Allowed         map[string]interface{} `json:"allowed"`
 	TotalDesktops   int                    `json:"totalDesktops"`
@@ -512,42 +513,35 @@ func (c *Client) StopDeployment(deploymentID string) error {
 	return nil
 }
 
-// WaitForDeploymentStopped espera a que todas las VMs del deployment se detengan
+// WaitForDeploymentStopped espera a que todos los desktops del deployment estén
+// detenidos. No basta con startedDesktops == 0: los desktops en Stopping o
+// WaitingIP no cuentan como arrancados, pero Isard sigue rechazando con 428 la
+// edición o el borrado mientras no estén en Stopped.
 func (c *Client) WaitForDeploymentStopped(deploymentID string, maxWaitSeconds int) error {
-	// Verificar inmediatamente si ya está detenido (antes de esperar)
-	deploymentInfo, err := c.GetDeployment(deploymentID)
-	if err != nil {
-		return fmt.Errorf("error obteniendo información del deployment: %w", err)
-	}
-	
-	// Si todas las VMs ya están detenidas, retornar inmediatamente
-	if deploymentInfo.StartedDesktops == 0 && deploymentInfo.CreatingDesktops == 0 {
-		return nil
-	}
-	
-	// Si no están detenidas, esperar con polling
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	
-	timeout := time.After(time.Duration(maxWaitSeconds) * time.Second)
-	
+	deadline := time.Now().Add(time.Duration(maxWaitSeconds) * time.Second)
 	for {
-		select {
-		case <-timeout:
-			return fmt.Errorf("timeout esperando a que se detengan las VMs del deployment después de %d segundos", maxWaitSeconds)
-		case <-ticker.C:
-			deploymentInfo, err := c.GetDeployment(deploymentID)
-			if err != nil {
-				return fmt.Errorf("error obteniendo información del deployment: %w", err)
-			}
-			
-			// Verificar si todas las VMs están detenidas
-			if deploymentInfo.StartedDesktops == 0 && deploymentInfo.CreatingDesktops == 0 {
-				return nil
+		states, err := c.deploymentDesktopStates(deploymentID)
+		if err != nil {
+			return fmt.Errorf("error obteniendo información del deployment: %w", err)
+		}
+
+		pending := 0
+		for _, st := range states {
+			if st != "Stopped" && st != "Failed" {
+				pending++
 			}
 		}
+		if pending == 0 {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timeout esperando a que se detengan las VMs del deployment después de %d segundos (estados: %v)", maxWaitSeconds, states)
+		}
+		time.Sleep(2 * time.Second)
 	}
 }
+
 
 // GetTemplateInfo obtiene información del template necesaria para crear deployments
 func (c *Client) GetTemplateInfo(templateID string) (map[string]interface{}, error) {
@@ -582,4 +576,44 @@ func (c *Client) GetTemplateInfo(templateID string) (map[string]interface{}, err
 	}
 
 	return template, nil
+}
+
+// deploymentDesktopStates devuelve el estado de cada desktop del deployment.
+func (c *Client) deploymentDesktopStates(deploymentID string) ([]string, error) {
+	reqURL := fmt.Sprintf("https://%s/api/v3/deployment/%s", c.HostURL, deploymentID)
+
+	req, err := http.NewRequest("GET", reqURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("error creando la petición GET: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+
+	res, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("error ejecutando GET: %w", err)
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("error obteniendo deployment (status %d): %s", res.StatusCode, string(body))
+	}
+
+	var parsed struct {
+		Desktops []struct {
+			State string `json:"state"`
+		} `json:"desktops"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("error parseando respuesta JSON: %w", err)
+	}
+
+	states := make([]string, len(parsed.Desktops))
+	for i, d := range parsed.Desktops {
+		states[i] = d.State
+	}
+	return states, nil
 }

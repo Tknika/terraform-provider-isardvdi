@@ -21,7 +21,7 @@ resource "isardvdi_deployment" "training_with_tools" {
   desktop_name = "Training Desktop"
   isos         = ["tools-iso-id"]
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }
@@ -41,7 +41,7 @@ resource "isardvdi_deployment" "lab_deployment" {
     "tools-iso-id"
   ]
   
-  allowed {
+  allowed = {
     roles  = ["advanced", "user"]
     groups = ["students-group-id"]
   }
@@ -73,7 +73,7 @@ resource "isardvdi_deployment" "windows_deployment" {
     length(data.isardvdi_medias.virtio_drivers.medias) > 0 ? [data.isardvdi_medias.virtio_drivers.medias[0].id] : []
   )
   
-  allowed {
+  allowed = {
     roles = ["admin", "advanced"]
   }
 }
@@ -97,7 +97,7 @@ resource "isardvdi_deployment" "conditional_deployment" {
   
   isos = [data.isardvdi_medias.required_iso.medias[0].id]
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }
@@ -146,7 +146,7 @@ resource "isardvdi_deployment" "basic" {
   desktop_name = "Basic Desktop"
   isos         = local.common_isos
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }
@@ -161,7 +161,7 @@ resource "isardvdi_deployment" "advanced" {
     ["advanced-tools-iso-id"]
   )
   
-  allowed {
+  allowed = {
     roles = ["advanced"]
   }
 }
@@ -192,7 +192,7 @@ resource "isardvdi_deployment" "flexible" {
     var.include_dev_tools && length(data.isardvdi_medias.dev_tools) > 0 ? [data.isardvdi_medias.dev_tools[0].medias[0].id] : []
   )
   
-  allowed {
+  allowed = {
     roles = ["user"]
   }
 }
@@ -222,7 +222,7 @@ resource "isardvdi_deployment" "by_profile" {
   desktop_name = "${each.key} Desktop"
   isos         = each.value.isos
   
-  allowed {
+  allowed = {
     groups = ["${each.key}-group-id"]
   }
 }

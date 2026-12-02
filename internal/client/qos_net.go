@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/hashicorp/go-uuid"
 )
 
 // QoSNet representa la estructura de un QoS de red en la API
@@ -20,8 +22,15 @@ type QoSNet struct {
 func (c *Client) CreateQoSNet(name, description string, bandwidth map[string]interface{}) (string, error) {
 	reqURL := fmt.Sprintf("https://%s/api/v3/admin/table/add/qos_net", c.HostURL)
 
-	// Construir el payload
+	// La API acepta el id en el alta: generarlo aquí evita tener que buscar
+	// después el perfil creado (la API no devuelve el id en la respuesta)
+	qosID, err := uuid.GenerateUUID()
+	if err != nil {
+		return "", fmt.Errorf("error generando el id: %w", err)
+	}
+
 	payload := map[string]interface{}{
+		"id":   qosID,
 		"name": name,
 	}
 	
@@ -29,8 +38,8 @@ func (c *Client) CreateQoSNet(name, description string, bandwidth map[string]int
 		payload["description"] = description
 	}
 	
-	if bandwidth != nil {
-		payload["bandwidth"] = bandwidth
+	if len(bandwidth) > 0 {
+		payload["bandwidth"] = toIsardBandwidth(bandwidth)
 	}
 
 	jsonData, err := json.Marshal(payload)
@@ -61,15 +70,7 @@ func (c *Client) CreateQoSNet(name, description string, bandwidth map[string]int
 		return "", fmt.Errorf("error creando QoS de red (status %d): %s", res.StatusCode, string(body))
 	}
 
-	// La API devuelve el ID en el campo 'id' o podemos usar el nombre como ID
-	// Primero intentamos obtener el ID de la base de datos
-	qos, err := c.GetQoSNet(name)
-	if err != nil {
-		// Si no podemos obtenerlo, usamos el nombre como ID
-		return name, nil
-	}
-
-	return qos.ID, nil
+	return qosID, nil
 }
 
 // GetQoSNet obtiene la información de un QoS de red
@@ -113,11 +114,19 @@ func (c *Client) GetQoSNet(qosID string) (*QoSNet, error) {
 		return nil, fmt.Errorf("error obteniendo QoS de red (status %d): %s", res.StatusCode, string(body))
 	}
 
-	// Parsear la respuesta
+	// Con un id inexistente la API responde 200 con "null"
+	if string(bytes.TrimSpace(body)) == "null" {
+		return nil, fmt.Errorf("qos_net not found")
+	}
+
 	var qos QoSNet
 	if err := json.Unmarshal(body, &qos); err != nil {
 		return nil, fmt.Errorf("error parseando respuesta JSON: %w", err)
 	}
+	if qos.ID == "" {
+		return nil, fmt.Errorf("qos_net not found")
+	}
+	qos.Bandwidth = fromIsardBandwidth(qos.Bandwidth)
 
 	return &qos, nil
 }
@@ -139,8 +148,8 @@ func (c *Client) UpdateQoSNet(qosID string, name, description *string, bandwidth
 		payload["description"] = *description
 	}
 	
-	if bandwidth != nil {
-		payload["bandwidth"] = bandwidth
+	if len(bandwidth) > 0 {
+		payload["bandwidth"] = toIsardBandwidth(bandwidth)
 	}
 
 	jsonData, err := json.Marshal(payload)
@@ -203,4 +212,54 @@ func (c *Client) DeleteQoSNet(qosID string) error {
 	}
 
 	return fmt.Errorf("error eliminando QoS de red (status %d): %s", res.StatusCode, string(body))
+}
+
+
+// Isard guarda el ancho de banda con el formato de libvirt:
+//
+//	{"inbound": {"@average", "@peak", "@burst", "@floor"}, "outbound": {...}}
+//
+// donde inbound es el tráfico que entra a la VM (descarga) y outbound el que
+// sale (subida). El provider usa claves planas (average_download, ...).
+var bandwidthKeys = []struct{ flat, dir, attr string }{
+	{"average_download", "inbound", "@average"},
+	{"peak_download", "inbound", "@peak"},
+	{"burst_download", "inbound", "@burst"},
+	{"average_upload", "outbound", "@average"},
+	{"peak_upload", "outbound", "@peak"},
+	{"burst_upload", "outbound", "@burst"},
+}
+
+// toIsardBandwidth convierte las claves planas del provider al formato de Isard.
+func toIsardBandwidth(flat map[string]interface{}) map[string]interface{} {
+	out := map[string]interface{}{}
+	for _, k := range bandwidthKeys {
+		v, ok := flat[k.flat]
+		if !ok {
+			continue
+		}
+		dir, _ := out[k.dir].(map[string]interface{})
+		if dir == nil {
+			dir = map[string]interface{}{}
+			out[k.dir] = dir
+		}
+		dir[k.attr] = v
+	}
+	return out
+}
+
+// fromIsardBandwidth convierte el formato de Isard a las claves planas del
+// provider (valores float64, como los devuelve encoding/json).
+func fromIsardBandwidth(api map[string]interface{}) map[string]interface{} {
+	out := map[string]interface{}{}
+	for _, k := range bandwidthKeys {
+		dir, ok := api[k.dir].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if v, ok := dir[k.attr].(float64); ok {
+			out[k.flat] = v
+		}
+	}
+	return out
 }

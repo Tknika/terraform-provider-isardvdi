@@ -424,10 +424,10 @@ func (r *networkInterfaceResource) Update(ctx context.Context, req resource.Upda
 	// Preparar los valores a actualizar (solo los que cambiaron)
 	var name, description, net, kind, model, qosID, ifname *string
 
-	if !plan.Name.Equal(state.Name) {
-		n := plan.Name.ValueString()
-		name = &n
-	}
+	// La API de actualización exige siempre el nombre (lo usa para comprobar
+	// duplicados) y responde 500 si falta
+	n := plan.Name.ValueString()
+	name = &n
 
 	if !plan.Description.Equal(state.Description) {
 		d := plan.Description.ValueString()
