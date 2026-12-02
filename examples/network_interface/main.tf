@@ -1,3 +1,11 @@
+terraform {
+  required_providers {
+    isardvdi = {
+      source = "registry.terraform.io/tknika/isardvdi"
+    }
+  }
+}
+
 # Ejemplo de uso del recurso isard_network_interface
 
 # Crear una interfaz de red tipo bridge básica

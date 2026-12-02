@@ -1,16 +1,17 @@
 terraform {
   required_providers {
     isardvdi = {
-      source = "terraform.local/local/isard"
+      source = "registry.terraform.io/tknika/isardvdi"
     }
   }
 }
 
 provider "isardvdi" {
-  host     = "https://localhost"
-  username = "admin"
-  password = "IsardVDI"
-  insecure = true
+  endpoint    = "localhost"
+  auth_method = "form"
+  username    = "admin"
+  password    = "IsardVDI"
+  # ssl_verification = false  # Descomenta para desarrollo con certificados autofirmados
 }
 
 # Ejemplo 1: ISO público de Ubuntu
@@ -28,7 +29,7 @@ resource "isardvdi_media" "windows_iso" {
   kind        = "iso"
   description = "Windows Server 2022 Evaluation - Solo para administradores"
   
-  allowed {
+  allowed = {
     roles = ["admin", "advanced"]
   }
 }
@@ -40,7 +41,7 @@ resource "isardvdi_media" "virtio_drivers" {
   kind        = "iso"
   description = "VirtIO drivers for Windows guests"
   
-  allowed {
+  allowed = {
     roles  = ["admin", "advanced", "user"]
     groups = ["group-id-1", "group-id-2"]
   }
@@ -53,7 +54,7 @@ resource "isardvdi_media" "custom_disk" {
   kind        = "disk"
   description = "Custom application pre-installed disk"
   
-  allowed {
+  allowed = {
     users = ["user-id-123"]
   }
 }
@@ -65,7 +66,7 @@ resource "isardvdi_media" "shared_iso" {
   kind        = "iso"
   description = "Debian 12 Network Installer"
   
-  allowed {
+  allowed = {
     categories = ["default"]
     roles      = ["user", "advanced"]
   }

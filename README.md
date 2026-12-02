@@ -120,7 +120,7 @@ resource "isardvdi_deployment" "equipo_dev" {
   vcpus  = 4
   memory = 8.0
 
-  allowed {
+  allowed = {
     groups = [data.isardvdi_groups.desarrollo.groups[0].id]
   }
 }

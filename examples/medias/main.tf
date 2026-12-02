@@ -1,16 +1,17 @@
 terraform {
   required_providers {
     isardvdi = {
-      source = "terraform.local/local/isard"
+      source = "registry.terraform.io/tknika/isardvdi"
     }
   }
 }
 
 provider "isardvdi" {
-  host     = "https://localhost"
-  username = "admin"
-  password = "IsardVDI"
-  insecure = true
+  endpoint    = "localhost"
+  auth_method = "form"
+  username    = "admin"
+  password    = "IsardVDI"
+  # ssl_verification = false  # Descomenta para desarrollo con certificados autofirmados
 }
 
 # Ejemplo 1: Obtener todos los medios

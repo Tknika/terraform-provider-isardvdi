@@ -20,7 +20,7 @@ resource "isardvdi_media" "restricted_iso" {
   kind        = "iso"
   description = "Windows Server 2022 ISO"
   
-  allowed {
+  allowed = {
     roles      = ["admin", "advanced"]
     categories = ["default"]
     groups     = ["group-id-1", "group-id-2"]
