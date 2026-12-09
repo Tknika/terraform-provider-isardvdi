@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -27,8 +28,14 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s %s: status %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
-// IsNotFound indica si el error es un 404 de la API.
+// ErrNotFound indica que el elemento pedido no existe en Isard.
+var ErrNotFound = errors.New("not found")
+
+// IsNotFound indica si el error es ErrNotFound o un 404 de la API.
 func IsNotFound(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
@@ -91,6 +98,60 @@ func (c *Client) apiRequest(method, path string, payload, out interface{}) error
 		}
 	}
 	return nil
+}
+
+// Tablas de administración (/admin/.../table/...): qos_net, interfaces,
+// user_networks... Solo accesibles con rol admin (lectura también manager).
+
+// getTableItem lee un elemento por id. Con un id inexistente Isard responde
+// 200 con {"id": null}, que aquí se convierte en ErrNotFound.
+func (c *Client) getTableItem(table, id string, out interface{}) error {
+	var raw json.RawMessage
+	if err := c.apiRequest("POST", "/admin/items/table/"+url.PathEscape(table), map[string]string{"id": id}, &raw); err != nil {
+		return err
+	}
+	var probe struct {
+		ID interface{} `json:"id"`
+	}
+	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+		return fmt.Errorf("%s %s: %w", table, id, ErrNotFound)
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("%s %s: error interpretando la respuesta: %w", table, id, err)
+	}
+	if probe.ID == nil || probe.ID == "" {
+		return fmt.Errorf("%s %s: %w", table, id, ErrNotFound)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("%s %s: error interpretando la respuesta: %w", table, id, err)
+	}
+	return nil
+}
+
+// listTable devuelve todos los elementos de una tabla.
+func (c *Client) listTable(table string, out interface{}) error {
+	return c.apiRequest("GET", "/admin/items/table/"+url.PathEscape(table), nil, out)
+}
+
+// addTableItem inserta un elemento (item debe incluir el id).
+func (c *Client) addTableItem(table string, item interface{}) error {
+	return c.apiRequest("POST", "/admin/item/table/add/"+url.PathEscape(table), item, nil)
+}
+
+// updateTableItem actualiza los campos enviados de un elemento (item debe
+// incluir el id). Isard no comprueba que exista: con un id inexistente
+// responde 204 sin hacer nada.
+func (c *Client) updateTableItem(table string, item interface{}) error {
+	return c.apiRequest("PUT", "/admin/item/table/update/"+url.PathEscape(table), item, nil)
+}
+
+// deleteTableItem borra un elemento. Si ya no existe no se considera error.
+func (c *Client) deleteTableItem(table, id string) error {
+	err := c.apiRequest("DELETE", "/admin/item/table/"+url.PathEscape(table)+"/"+url.PathEscape(id), nil, nil)
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // TokenClaims son los datos del usuario que Isard incluye en el token JWT.

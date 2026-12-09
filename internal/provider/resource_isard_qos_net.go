@@ -184,7 +184,7 @@ func (r *qosNetResource) Read(ctx context.Context, req resource.ReadRequest, res
 	// Get refreshed qos value from Isard
 	qos, err := r.client.GetQoSNet(state.ID.ValueString())
 	if err != nil {
-		if err.Error() == "qos_net not found" {
+		if client.IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}

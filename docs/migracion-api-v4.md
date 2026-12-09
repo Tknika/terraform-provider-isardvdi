@@ -33,7 +33,7 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | | `GetMedias` | `GET /media` | `GET /items/media` |
 | | `DeleteMedia` | `DELETE /media/{id}` | `DELETE /item/media/{id}` |
 | Redes de usuario | `Create/Get/Update/DeleteNetwork` | `/user/networks[/{id}]` | ⚠️ sin ruta propia; tabla genérica `user_networks` vía `/admin/item(s)/table/...` (solo admin) |
-| Interfaces | `Create/Get/Update/Delete/ListNetworkInterface(s)` | `/admin/table/.../interfaces` | `/admin/item/table/add/interfaces`, `/admin/items/table/interfaces`, `/admin/item/table/update/interfaces`, `DELETE /admin/item/table/interfaces/{id}` |
+| Interfaces | `Create/Get/Update/Delete/ListNetworkInterface(s)` | `/admin/table/.../interfaces` | `POST /admin/item/table/add/interfaces`, `POST /admin/items/table/interfaces` (`{"id"}`; lista con `GET`), `PUT /admin/item/table/update/interfaces`, `DELETE /admin/item/table/interfaces/{id}` |
 | QoS de red | `Create/Get/Update/DeleteQoSNet` | `/admin/table/.../qos_net` | igual que interfaces, con tabla `qos_net` |
 
 Todas las rutas v4 llevan el prefijo `/api/v4`. Comprobado con el token actual: deployments,
@@ -72,4 +72,13 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
     `user_id` salen del token; `icon` y `desktop_size` ya no existen en v4 → obsoletos, null.
   - `isardvdi_medias`: `url` sale de `url_web`; `path` ya no existe en v4 → obsoleto, null.
   - `accessed` de usuarios pasa a ser decimal en v4.
-- [ ] 3–8.
+- [x] 3. `isardvdi_qos_net` e `isardvdi_network_interface` sobre helpers de tabla comunes
+  (`getTableItem`, `listTable`, `addTableItem`, `updateTableItem`, `deleteTableItem`).
+  Comportamiento v4 comprobado: un id inexistente devuelve 200 con `{"id": null}` (→
+  `ErrNotFound`), el update de un id inexistente devuelve 204 sin hacer nada y el delete de
+  uno inexistente devuelve 404 (se trata como borrado). Probado con Terraform: crear, plan sin
+  cambios, modificar, borrado externo detectado (Terraform propone recrear) y destroy.
+- [ ] 4–8.
+
+Nota para las pruebas: Isard solo permite una sesión por usuario, así que cada ejecución de
+Terraform invalida el token de cualquier `curl` lanzado antes con el mismo usuario.

@@ -102,3 +102,47 @@ func TestFlexString(t *testing.T) {
 		t.Fatalf("%#v", m)
 	}
 }
+
+func TestTableHelpers(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/api/v4/admin/items/table/qos_net":
+			var req map[string]string
+			json.NewDecoder(r.Body).Decode(&req)
+			if req["id"] == "q1" {
+				io.WriteString(w, `{"id":"q1","name":"Q1","bandwidth":{"inbound":{"@average":100}}}`)
+				return
+			}
+			// Isard responde 200 con id null cuando no existe
+			io.WriteString(w, `{"id":null}`)
+		case r.Method == "DELETE" && r.URL.Path == "/api/v4/admin/item/table/qos_net/gone":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(strings.TrimPrefix(srv.URL, "https://"), "tok", false)
+
+	q, err := c.GetQoSNet("q1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Name != "Q1" || q.Bandwidth["average_download"] != float64(100) {
+		t.Fatalf("qos = %#v", q)
+	}
+
+	if _, err := c.GetQoSNet("noexiste"); !IsNotFound(err) {
+		t.Fatalf("quería IsNotFound, error = %v", err)
+	}
+	if _, err := c.GetNetworkInterface("noexiste"); !IsNotFound(err) {
+		t.Fatalf("quería IsNotFound, error = %v", err)
+	}
+
+	if err := c.DeleteQoSNet("gone"); err != nil {
+		t.Fatalf("borrar algo que ya no existe no debería fallar: %v", err)
+	}
+	if err := c.UpdateQoSNet("q1", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
