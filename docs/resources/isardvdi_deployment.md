@@ -104,7 +104,7 @@ resource "isardvdi_deployment" "with_ip" {
   wait_for_ip             = true
   ip_wait_timeout_seconds = 300
 
-  allowed {
+  allowed = {
     groups = ["group-uuid-1"]
   }
 }
@@ -228,12 +228,12 @@ resource "isardvdi_deployment" "all_viewers" {
 ### Atributos de Solo Lectura
 
 - `id` (String) Identificador único del deployment.
-- `desktops` (List of Object) Lista de desktops del deployment. Solo se rellena cuando `wait_for_ip` es `true`; en caso contrario queda vacía. Cada elemento contiene:
+- `desktops` (List of Object) Lista de desktops del deployment con su IP. Se rellena al terminar el apply cuando `wait_for_ip` es `true`, y al refrescar el estado si algún desktop está arrancado con IP (también con `wait_for_ip = false`). Si el deployment está parado se conserva el último valor. Cada elemento contiene:
   - `id` (String) Identificador del desktop.
   - `name` (String) Nombre del desktop.
   - `ip` (String) IP (wireguard) del desktop. Vacía si el desktop no está arrancado o aún no la ha reportado.
   - `user` (String) ID del usuario propietario del desktop.
-  - `user_name` (String) Nombre del usuario propietario del desktop.
+  - `user_name` (String) Nombre de usuario (username) del propietario del desktop.
 
 ## Nested Schema para `allowed`
 
