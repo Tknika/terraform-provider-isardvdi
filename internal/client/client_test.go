@@ -59,7 +59,7 @@ func TestReauthOnExpiredToken(t *testing.T) {
 	// Simular caducidad: el servidor ya no acepta el token del cliente
 	f.currentToken.Store("token-rotated-by-server")
 
-	req, _ := http.NewRequest("PUT", "https://"+c.HostURL+"/api/v3/x", strings.NewReader("payload"))
+	req, _ := http.NewRequest("PUT", "https://"+c.HostURL+"/api/v4/x", strings.NewReader("payload"))
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	res, err := c.HTTPClient.Do(req)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestNoReauthWithoutCredentials(t *testing.T) {
 
 	// auth_method "token": no hay credenciales para renovar
 	c := NewClient(strings.TrimPrefix(srv.URL, "https://"), "expired", false)
-	req, _ := http.NewRequest("GET", "https://"+c.HostURL+"/api/v3/x", nil)
+	req, _ := http.NewRequest("GET", "https://"+c.HostURL+"/api/v4/x", nil)
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	res, err := c.HTTPClient.Do(req)
 	if err != nil {

@@ -37,7 +37,7 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | | `UpdateMediaAllowed` (nuevo) | — | `PUT /item/media/{id}/update-allowed` (solo grupos y usuarios) |
 | | `GetMedias` | `GET /media` | `GET /items/media` |
 | | `DeleteMedia` | `DELETE /media/{id}` | `DELETE /item/media/{id}` |
-| Redes de usuario | `Create/Get/Update/DeleteNetwork` | `/user/networks[/{id}]` | ⚠️ sin ruta propia; tabla genérica `user_networks` vía `/admin/item(s)/table/...` (solo admin) |
+| Redes de usuario | `Create/Get/Update/DeleteNetwork` | `/user/networks[/{id}]` | tabla `user_networks` vía `/admin/item(s)/table/...` (solo admin): las rutas `/item/user/networks` existen en el código de Isard pero están desactivadas (import comentado en `api/__init__.py`) |
 | Interfaces | `Create/Get/Update/Delete/ListNetworkInterface(s)` | `/admin/table/.../interfaces` | `POST /admin/item/table/add/interfaces`, `POST /admin/items/table/interfaces` (`{"id"}`; lista con `GET`), `PUT /admin/item/table/update/interfaces`, `DELETE /admin/item/table/interfaces/{id}` |
 | QoS de red | `Create/Get/Update/DeleteQoSNet` | `/admin/table/.../qos_net` | igual que interfaces, con tabla `qos_net` |
 
@@ -124,10 +124,15 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   hardware/nombres/viewers, cambio de grupos a usuarios, visibilidad, edición con desktops
   arrancados, cambio externo detectado y corregido, valores por defecto, borrado externo,
   destroy con desktops arrancados.
-- [ ] 7–8.
-
-Para el paso 7: el código de Isard v4 tiene `routes/user_networks.py`, así que puede que sí
-haya rutas de usuario para las redes (revisar antes de usar la tabla de administración).
+- [x] 7. `isardvdi_network`: sobre la tabla de administración `user_networks` (requiere admin),
+  reproduciendo el servicio de Isard al crear: UUID, `metadata_id` = 64 bits bajos del UUID,
+  `kind: user_network`, propietario del token, `allowed` solo propietario, `created`/`modified`.
+  `model` ya se puede cambiar sin recrear; `description` no crea diferencias si no se configura;
+  `metadata_id` se muestra como entero (RethinkDB lo guarda como double, igual que haría Isard)
+  y no aparece como "known after apply" al modificar.
+  Probado con Terraform: alta mínima y completa (con un `isardvdi_qos_net` propio), plan sin
+  cambios, cambio de nombre y QoS, borrado externo detectado, destroy.
+- [ ] 8.
 
 Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
 registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop

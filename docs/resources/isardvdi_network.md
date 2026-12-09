@@ -9,6 +9,8 @@ description: |-
 
 Gestiona una red virtual de usuario en Isard VDI.
 
+> **Requiere rol administrador.** La API v4 de Isard tiene el servicio de redes de usuario, pero sus rutas (`/api/v4/item/user/networks`) están desactivadas. El proveedor gestiona las redes a través de la tabla de administración `user_networks`, reproduciendo lo que hace ese servicio al crearlas (id, `metadata_id`, propietario, `allowed` por defecto solo para el propietario).
+
 ## Ejemplo de Uso
 
 ### Ejemplo Básico
@@ -78,31 +80,31 @@ terraform import isardvdi_network.mi_red a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ### Create
 
 Al crear una red:
-1. Se crea la red usando `POST /api/v3/user/networks`
-2. Se obtiene el ID de la red creada
-3. Se lee la información completa incluyendo `metadata_id`
+1. El proveedor genera el ID (UUID) y calcula el `metadata_id` igual que Isard: los 64 bits bajos del UUID
+2. Se inserta la red con `POST /api/v4/admin/item/table/add/user_networks`, como propiedad del usuario autenticado y visible solo para él
+3. Se lee la información completa
 
 ### Read
 
 Al leer una red:
-1. Se obtiene la información desde `GET /api/v3/user/networks/{id}`
-2. Se actualizan todos los atributos
+1. Se obtiene la información desde `POST /api/v4/admin/items/table/user_networks` (con el ID)
+2. Se actualizan todos los atributos; si la red ya no existe, se elimina del estado
 
 ### Update
 
 Al actualizar una red:
-1. Se envían solo los campos modificados usando `PUT /api/v3/user/networks/{id}`
+1. Se envían solo los campos modificados (`name`, `description`, `model`, `qos_id`) con `PUT /api/v4/admin/item/table/update/user_networks`
 2. Se releen los valores actualizados
 
 ### Delete
 
 Al eliminar una red:
-1. Se elimina usando `DELETE /api/v3/user/networks/{id}`
+1. Se elimina con `DELETE /api/v4/admin/item/table/user_networks/{id}`. Si ya no existe, no es un error
 
 ## Notas Importantes
 
 - Las redes virtuales de usuario son privadas y solo visibles para el usuario que las crea
-- El `metadata_id` es un número grande (uint64) y se maneja como string para evitar overflow
+- El `metadata_id` es un número grande (uint64) y se maneja como string para evitar overflow. RethinkDB guarda los números como coma flotante, así que el valor que devuelve Isard tiene la precisión de un double (por ejemplo `13229737700044105728`); es el mismo que guardaría el propio servicio de Isard
 - Asegúrate de que el perfil QoS especificado existe en el sistema
 - El modelo `virtio` ofrece mejor rendimiento en la mayoría de los casos
 
