@@ -30,7 +30,9 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | Grupos | `GetGroups` | `GET /admin/groups` | `GET /admin/items/groups` |
 | Usuarios | `GetUsers`, `SearchUsers` | `GET /admin/users/management/users`, `POST /admin/users/search` | `GET /admin/items/users/management/users`, `POST /admin/items/users/search` |
 | | `GetUser` | `GET /admin/user/{id}` | `GET /admin/item/user/{id}` |
-| Media | `CreateMedia` | `POST /media` | `POST /item/media` |
+| Media | `CreateMedia` | `POST /media` | `POST /item/media` (devuelve el id; exige `hypervisors_pools`) |
+| | `GetMedia` | (lista `GET /media`) | `GET /item/media/{id}` (incluye `allowed`) |
+| | `UpdateMediaAllowed` (nuevo) | — | `PUT /item/media/{id}/update-allowed` (solo grupos y usuarios) |
 | | `GetMedias` | `GET /media` | `GET /items/media` |
 | | `DeleteMedia` | `DELETE /media/{id}` | `DELETE /item/media/{id}` |
 | Redes de usuario | `Create/Get/Update/DeleteNetwork` | `/user/networks[/{id}]` | ⚠️ sin ruta propia; tabla genérica `user_networks` vía `/admin/item(s)/table/...` (solo admin) |
@@ -93,7 +95,17 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   Probado con Terraform: alta mínima y completa (vcpus, memory, interfaces, ISO, viewers),
   plan sin cambios, modificación, viewers en otro orden sin cambios, error al modificar
   encendido, borrado externo detectado, destroy encendido con y sin `force_stop_on_destroy`.
-- [ ] 5–8.
+- [x] 5. `isardvdi_media`: el alta devuelve el id (ya no hay que esperar 2 s y buscarlo por
+  nombre), lectura con `GET /item/media/{id}`, `kind` validado (`iso`, `floppy`, `qcow2`; la v4
+  ya no acepta `disk`). `allowed` se envía completo con la semántica de Isard (sin definir =
+  nadie, `[]` = todos); antes las listas vacías se descartaban. Grupos y usuarios se cambian
+  sin recrear; `description`, `roles` y `categories` fuerzan la recreación porque la v4 no
+  permite editarlos (antes el provider daba el cambio por aplicado sin enviarlo). Un media
+  borrado queda con estado `deleted` y se trata como inexistente.
+  Probado con Terraform: kind no válido rechazado, alta con y sin allowed, plan sin cambios,
+  cambio de grupos/usuarios, cambio de roles → recreación, cambio externo de permisos y
+  borrado externo detectados, destroy.
+- [ ] 6–8.
 
 Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
 registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop

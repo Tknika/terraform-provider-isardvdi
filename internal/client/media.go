@@ -1,12 +1,8 @@
 package client
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"time"
+	"net/url"
 )
 
 // Media representa un media en Isard VDI
@@ -28,92 +24,68 @@ type Media struct {
 	Accessed    float64                `json:"accessed,omitempty"`
 }
 
-// CreateMedia crea un nuevo media
+// mediaHypervisorsPool es el pool de hipervisores donde Isard descarga los
+// medias. La API v4 lo exige al crear; las instalaciones estándar solo tienen
+// "default".
+const mediaHypervisorsPool = "default"
+
+func mediaPath(mediaID, suffix string) string {
+	return "/item/media/" + url.PathEscape(mediaID) + suffix
+}
+
+// CreateMedia crea un media que Isard descarga desde url y devuelve su id. La
+// descarga continúa en segundo plano. allowed usa el formato de Isard: para
+// roles, categories, groups y users, false (nadie), [] (todos) o una lista.
 func (c *Client) CreateMedia(
 	name string,
 	description string,
-	url string,
+	mediaURL string,
 	kind string,
 	allowed map[string]interface{},
 ) (string, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/media", c.HostURL)
-
+	if allowed == nil {
+		allowed = map[string]interface{}{"roles": false, "categories": false, "groups": false, "users": false}
+	}
 	payload := map[string]interface{}{
-		"name":        name,
-		"description": description,
-		"url":         url,
-		"kind":        kind,
+		"name":              name,
+		"description":       description,
+		"url":               mediaURL,
+		"kind":              kind,
+		"allowed":           allowed,
+		"hypervisors_pools": []string{mediaHypervisorsPool},
 	}
 
-	// Añadir allowed si se especifica
-	if allowed != nil && len(allowed) > 0 {
-		payload["allowed"] = allowed
+	var resp struct {
+		ID string `json:"id"`
 	}
-
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("error creando JSON: %w", err)
+	if err := c.apiRequest("POST", "/item/media", payload, &resp); err != nil {
+		return "", fmt.Errorf("error creando media: %w", err)
 	}
-
-	req, err := http.NewRequest("POST", reqURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("error creando petición POST: %w", err)
+	if resp.ID == "" {
+		return "", fmt.Errorf("error creando media: la API no devolvió el id")
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("error ejecutando POST: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("error creando media (status %d): %s", res.StatusCode, string(body))
-	}
-
-	// La API devuelve el media creado, extraer el ID
-	// Como la API puede devolver vacío, necesitamos obtener el media por nombre
-	// Esperamos un poco para que se cree
-	time.Sleep(2 * time.Second)
-	
-	// Obtener la lista de medias y buscar el que acabamos de crear
-	medias, err := c.GetMedias()
-	if err != nil {
-		return "", fmt.Errorf("error obteniendo medias después de crear: %w", err)
-	}
-
-	// Buscar el media recién creado por nombre
-	for _, media := range medias {
-		if media.Name == name {
-			return media.ID, nil
-		}
-	}
-
-	return "", fmt.Errorf("no se pudo encontrar el media creado con nombre: %s", name)
+	return resp.ID, nil
 }
 
-// GetMedia obtiene información de un media específico
+// GetMedia obtiene un media por id. Devuelve un error que cumple IsNotFound si
+// no existe.
 func (c *Client) GetMedia(mediaID string) (*Media, error) {
-	// Obtener todos los medias y buscar el específico
-	medias, err := c.GetMedias()
-	if err != nil {
+	var media Media
+	if err := c.apiRequest("GET", mediaPath(mediaID, ""), nil, &media); err != nil {
 		return nil, err
 	}
+	return &media, nil
+}
 
-	for _, media := range medias {
-		if media.ID == mediaID {
-			return &media, nil
-		}
+// UpdateMediaAllowed cambia los grupos y usuarios que pueden usar el media.
+// La API v4 no permite cambiar roles ni categorías de un media existente.
+// Cada valor es false (nadie), [] (todos) o una lista de ids.
+func (c *Client) UpdateMediaAllowed(mediaID string, groups, users interface{}) error {
+	payload := map[string]interface{}{"groups": groups, "users": users}
+	if err := c.apiRequest("PUT", mediaPath(mediaID, "/update-allowed"), payload, nil); err != nil {
+		return fmt.Errorf("error actualizando los permisos del media: %w", err)
 	}
-
-	return nil, fmt.Errorf("media no encontrado: %s", mediaID)
+	return nil
 }
 
 // GetMedias obtiene la lista de medias del usuario
@@ -127,31 +99,12 @@ func (c *Client) GetMedias() ([]Media, error) {
 	return resp.Media, nil
 }
 
-// DeleteMedia elimina un media
+// DeleteMedia elimina un media (no falla si ya no existe). Isard lo quita
+// también de los desktops que lo tengan adjunto.
 func (c *Client) DeleteMedia(mediaID string) error {
-	reqURL := fmt.Sprintf("https://%s/api/v3/media/%s", c.HostURL, mediaID)
-
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("error creando petición DELETE: %w", err)
+	err := c.apiRequest("DELETE", mediaPath(mediaID, ""), nil, nil)
+	if err != nil && !IsNotFound(err) {
+		return fmt.Errorf("error eliminando media: %w", err)
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("error ejecutando DELETE: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("error eliminando media (status %d): %s", res.StatusCode, string(body))
-	}
-
 	return nil
 }

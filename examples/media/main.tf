@@ -51,7 +51,7 @@ resource "isardvdi_media" "virtio_drivers" {
 resource "isardvdi_media" "custom_disk" {
   name        = "Custom Application Disk"
   url         = "https://storage.example.com/custom-disk.qcow2"
-  kind        = "disk"
+  kind        = "qcow2"
   description = "Custom application pre-installed disk"
   
   allowed = {
