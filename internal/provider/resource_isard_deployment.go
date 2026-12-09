@@ -332,8 +332,8 @@ func (r *deploymentResource) readInto(ctx context.Context, m *deploymentResource
 	m.Allowed = deploymentAllowedFromAPI(ctx, m.Allowed, groups, users, owner, diags)
 
 	// El hardware se lee de un desktop del deployment (todos comparten la
-	// misma configuración). Los endpoints de información del deployment de
-	// Isard 4.0.0-alpha1 fallan con 500.
+	// misma configuración): es el valor real, también si alguien lo ha
+	// cambiado desde Isard.
 	if len(deployment.Desktops) > 0 {
 		desktop, err := r.client.GetDesktop(deployment.Desktops[0].DesktopID)
 		if err != nil && !client.IsNotFound(err) {

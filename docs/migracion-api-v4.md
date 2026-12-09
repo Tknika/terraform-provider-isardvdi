@@ -16,7 +16,7 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | Deployments | `CreateDeployment` | `POST /deployments` | `POST /item/deployment` ⚠️ modelo nuevo |
 | | `GetDeployment` | `GET /deployment/{id}` | `GET /item/deployment/{id}` (template, nombre y estado de cada desktop) |
 | | `GetDeploymentAllowed` (nuevo) | — | `GET /item/deployment/{id}/get-allowed` |
-| | `GetDeploymentInfo` | `GET /deployment/info/{id}` | eliminado: `get-info`, `info` y `hardware` dan 500 en 4.0.0-alpha1; el hardware se lee de un desktop |
+| | `GetDeploymentInfo` | `GET /deployment/info/{id}` | eliminado: el hardware se lee de un desktop del deployment |
 | | `EditDeployment` | `PUT /deployment/{id}` | `PUT /item/deployment/{id}/edit` (parcial, con los campos planos `desktop_name`, `hardware`, `guest_properties`) |
 | | `EditDeploymentUsers` (nuevo) | — | `PUT /item/deployment/{id}/edit-users` |
 | | `DeleteDeployment` | `DELETE /deployments/{id}/{permanent}` | `DELETE /item/deployment/{id}?permanent=` |
@@ -117,9 +117,10 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   - `viewers` pasa a set; `user_permissions` solo admite `recreate`.
   - Read detecta cambios externos de nombre, descripción, visibilidad, `desktop_name`,
     usuarios y hardware (leído del primer desktop).
-  - **Fallo de Isard 4.0.0-alpha1:** `GET /item/deployment/{id}/get-info`, `/info` y
-    `/hardware` responden 500 ("Failed to retrieve deployment") con deployments creados por
-    la API. Pendiente de ver el traceback en los logs de `isard-apiv4`.
+  - `get-info`, `/info` y `/hardware` respondían 500 con los deployments creados por el
+    provider: sin `reservables`, Isard guarda `null` y su esquema de respuesta exige un objeto
+    (`create_dict.0.reservables: Input should be a valid dictionary`). Ahora se envía
+    `reservables: {"vgpus": null}` al crear.
   Probado con Terraform: plan con roles rechazado, alta, plan sin cambios, cambio de
   hardware/nombres/viewers, cambio de grupos a usuarios, visibilidad, edición con desktops
   arrancados, cambio externo detectado y corregido, valores por defecto, borrado externo,
@@ -142,8 +143,6 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
 ## Pendiente fuera de la migración
 
 - PR #12 (`wait_for_ip` en deployments): escrito para la v3; hay que rehacerlo sobre esta rama.
-- Reportar a Isard el 500 de `get-info`/`info`/`hardware` de deployments (falta el traceback de
-  `isard-apiv4`).
 - Probar `edit-users` con varios usuarios reales (en el servidor de desarrollo solo existe admin).
 
 Datos de prueba creados en el servidor de desarrollo (sin catálogo de descargas, porque Isard no está

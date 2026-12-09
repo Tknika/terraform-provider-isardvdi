@@ -75,6 +75,11 @@ func (c *Client) CreateDeployment(spec DeploymentSpec) (string, error) {
 	desktop := spec.Desktop.Payload()
 	desktop["template_id"] = spec.TemplateID
 	desktop["name"] = spec.DesktopName
+	// Sin reservables Isard guarda null y luego sus propios endpoints de
+	// información del deployment (get-info, info, hardware) fallan con 500 al
+	// validar la respuesta, también en la interfaz web. {"vgpus": null} es lo
+	// que corresponde a "sin vGPUs".
+	desktop["reservables"] = map[string]interface{}{"vgpus": nil}
 
 	userPermissions := spec.UserPermissions
 	if userPermissions == nil {
