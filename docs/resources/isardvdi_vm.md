@@ -158,7 +158,7 @@ Los siguientes argumentos son soportados:
 ### Requeridos
 
 - `name` - (Requerido) Nombre del desktop. Debe ser único.
-- `template_id` - (Requerido) ID del template a usar como base para el desktop.
+- `template_id` - (Requerido) ID del template a usar como base para el desktop. Cambiarlo destruye el desktop y crea uno nuevo.
 
 ### Opcionales
 
@@ -168,8 +168,8 @@ Los siguientes argumentos son soportados:
 - `network_interfaces` - (Opcional) Lista de IDs de interfaces de red a usar. Si no se especifica, usa las interfaces del template.
 - `isos` - (Opcional) Lista de IDs de medios ISO a adjuntar al desktop. Estos aparecerán como unidades de CD/DVD en la VM.
 - `floppies` - (Opcional) Lista de IDs de medios floppy a adjuntar al desktop. Raramente usado en VMs modernas.
-- `viewers` - (Opcional) Lista de viewers habilitados para acceder al desktop. Los valores posibles incluyen: `browser_vnc`, `file_spice`, `file_rdpgw`, `browser_rdp`. Si no se especifica, se usan los viewers del template.
-- `force_stop_on_destroy` - (Opcional) Si es `true`, fuerza la parada de la máquina virtual antes de eliminarla usando el endpoint de administración (parada forzada) y espera hasta 10 segundos. Por defecto: `false`. La parada forzada garantiza que la VM se detenga inmediatamente, incluso si no responde, previniendo largos tiempos de espera durante la destrucción.
+- `viewers` - (Opcional) Conjunto de viewers habilitados para acceder al desktop (el orden no importa). Los valores posibles incluyen: `browser_vnc`, `file_spice`, `file_rdpgw`, `browser_rdp`. Si no se especifica, se usan los viewers del template.
+- `force_stop_on_destroy` - (Opcional) Si es `true`, fuerza la parada de la máquina virtual antes de eliminarla y espera hasta 60 segundos a que se detenga. Por defecto: `false`. Con la API v4, Isard ya apaga y borra un desktop encendido por sí mismo, así que normalmente no hace falta.
 
 ## Atributos Exportados
 
@@ -192,44 +192,42 @@ terraform import isardvdi_vm.ejemplo a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ### Create
 
 Al crear un desktop:
-1. Se valida que el `template_id` sea válido
-2. Se crea un desktop persistente usando `POST /api/v3/persistent_desktop`
-3. Se obtiene el ID del desktop creado
-4. Se leen los valores de hardware asignados por el servidor
+1. Se crea un desktop persistente con `POST /api/v4/item/desktop` (`persistent: true`), enviando solo los campos configurados; el resto se hereda del template
+2. Se guarda el ID devuelto por la API
+3. Se leen los valores de hardware reales con `GET /api/v4/item/desktop/{id}/get-info`
 
 ### Read
 
 Al leer un desktop:
-1. Se obtiene la información desde `GET /api/v3/domain/info/{id}`
-2. Se actualizan todos los atributos computados
+1. Se obtiene la información desde `GET /api/v4/item/desktop/{id}/get-info`
+2. Se actualizan nombre, descripción, `vcpus`, `memory` y, si están configuradas, las listas de interfaces, ISOs, floppies y viewers. Los cambios hechos fuera de Terraform se detectan como diferencias
+3. Si el desktop ya no existe, se elimina del estado y Terraform propone crearlo de nuevo
+4. La API v4 no devuelve el template de origen: `template_id` se conserva del estado
 
 ### Update
 
-Actualmente no está implementado. Cualquier cambio en los atributos requerirá recrear el recurso.
+Los cambios de `name`, `description`, `vcpus`, `memory`, `network_interfaces`, `isos`, `floppies` y `viewers` se aplican sin recrear el desktop con `PUT /api/v4/item/desktop/{id}/edit`, enviando solo lo que cambia.
+
+Isard solo permite modificar un desktop parado: si está encendido, el apply falla con un error que lo indica. Hay que apagarlo y volver a aplicar.
+
+Quitar de la configuración una lista que antes estaba definida no la vacía en Isard: se mantiene la configuración actual.
 
 ### Delete
 
 Al eliminar un desktop:
 1. Si `force_stop_on_destroy` es `true`:
-   - Se fuerza la parada de la VM usando `POST /api/v3/admin/multiple_actions` con action="stopping"
-   - Se verifica inmediatamente si ya está detenida (retorno instantáneo si lo está)
-   - Se espera hasta 10 segundos a que la VM se detenga completamente
-   - La parada forzada cambia el estado a "Stopping" (vs "Shutting-down" de soft stop)
+   - Se fuerza la parada de la VM con `PUT /api/v4/item/desktop/{id}/force-stop`
+   - Se espera hasta 60 segundos a que se detenga
    - Si el stop o la espera fallan, se muestra una advertencia pero se continúa
-2. Se elimina permanentemente usando `DELETE /api/v3/desktop/{id}/true`
-3. El parámetro `true` indica eliminación permanente (no enviar a papelera)
+2. Se elimina permanentemente con `DELETE /api/v4/item/desktop/{id}?permanent=true` (sin pasar por la papelera). Si ya no existe, no es un error
 
 ## Notas Importantes
 
 ### Force Stop on Destroy
 
-Si `force_stop_on_destroy` está habilitado, Terraform:
-1. Verificará inmediatamente si la VM ya está detenida (retorno instantáneo si lo está)
-2. Forzará la parada de la VM usando el endpoint de administración (parada inmediata)
-3. Esperará hasta 10 segundos a que la VM se detenga completamente
-4. Procederá con la eliminación del desktop
+Si `force_stop_on_destroy` está habilitado, Terraform fuerza la parada de la VM, espera hasta 60 segundos a que se detenga y después la elimina. Si el stop o la espera fallan, muestra una advertencia pero continúa con la eliminación.
 
-La parada forzada utiliza el endpoint `/api/v3/admin/multiple_actions` que cambia el estado a "Stopping" en lugar de "Shutting-down", garantizando una detención inmediata. Esto resulta en tiempos de destrucción mucho más rápidos (típicamente 2-5 segundos) comparado con el soft stop tradicional. Si el stop o la espera fallan, Terraform mostrará una advertencia pero continuará con la eliminación.
+Con la API v4 Isard ya elimina un desktop encendido sin pararlo antes, así que la opción solo es útil si se quiere asegurar la parada antes del borrado.
 
 ### Hardware Personalizado
 

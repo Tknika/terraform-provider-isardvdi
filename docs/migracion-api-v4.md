@@ -21,8 +21,9 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | | `Start/StopDeployment` | `PUT /deployments/start\|stop/{id}` | `PUT /item/deployment/{id}/start\|stop` |
 | | `GetTemplateInfo` | `GET /template/{id}` | `GET /item/template/{id}/get-info` |
 | Escritorios | `CreatePersistentDesktop` | `POST /persistent_desktop` | `POST /item/desktop` (`persistent: true`) |
-| | `GetDesktop`, `GetDesktopStatus` | `GET /domain/info/{id}` | `GET /item/desktop/{id}` o `/get-info` |
-| | `DeleteDesktop` | `DELETE /desktop/{id}/true` | `DELETE /item/desktop/{id}` |
+| | `GetDesktop`, `GetDesktopStatus` | `GET /domain/info/{id}` | `GET /item/desktop/{id}/get-info`, `GET /item/desktop/{id}` |
+| | `EditDesktop` (nuevo) | — | `PUT /item/desktop/{id}/edit` |
+| | `DeleteDesktop` | `DELETE /desktop/{id}/true` | `DELETE /item/desktop/{id}?permanent=true` |
 | | `StopDesktop` | `GET /desktop/stop/{id}` | `PUT /item/desktop/{id}/stop` |
 | | `ForceStopDesktop` | `POST /admin/multiple_actions` | `PUT /item/desktop/{id}/force-stop` |
 | Templates | `GetTemplates` | `GET /user/templates` | `GET /items/templates` |
@@ -78,7 +79,26 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   `ErrNotFound`), el update de un id inexistente devuelve 204 sin hacer nada y el delete de
   uno inexistente devuelve 404 (se trata como borrado). Probado con Terraform: crear, plan sin
   cambios, modificar, borrado externo detectado (Terraform propone recrear) y destroy.
-- [ ] 4–8.
+- [x] 4. `isardvdi_vm`: alta con `POST /item/desktop` enviando solo los campos configurados
+  (Isard usa `exclude_unset`, así que ya no hace falta pedir las interfaces al template),
+  lectura del hardware real con `get-info`, borrado permanente, parada forzada con
+  `force-stop`. Mejoras:
+  - `Update` implementado con `PUT /item/desktop/{id}/edit` (antes no hacía nada). Isard
+    exige el desktop parado; si no lo está, error claro.
+  - `viewers` se envían por fin a Isard y pasan a ser un set (el orden no importa). Un
+    estado guardado como lista se lee sin problemas.
+  - `template_id` fuerza la recreación.
+  - El id se guarda en el estado nada más crear, para no dejar desktops huérfanos.
+  - Isard v4 elimina un desktop encendido sin pararlo antes.
+  Probado con Terraform: alta mínima y completa (vcpus, memory, interfaces, ISO, viewers),
+  plan sin cambios, modificación, viewers en otro orden sin cambios, error al modificar
+  encendido, borrado externo detectado, destroy encendido con y sin `force_stop_on_destroy`.
+- [ ] 5–8.
+
+Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
+registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop
+`tf-base-alpine` (creado desde la ISO con la definición `win10Virtio`, la única
+disponible junto a `win7Virtio`) y template `tf-alpine` a partir de él.
 
 Nota para las pruebas: Isard solo permite una sesión por usuario, así que cada ejecución de
 Terraform invalida el token de cualquier `curl` lanzado antes con el mismo usuario.
