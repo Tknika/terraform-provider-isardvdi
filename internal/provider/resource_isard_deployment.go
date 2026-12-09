@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -54,6 +55,65 @@ type deploymentResourceModel struct {
 	UserPermissions    types.List    `tfsdk:"user_permissions"`
 	Viewers            types.Set     `tfsdk:"viewers"`
 	ForceStopOnDestroy types.Bool    `tfsdk:"force_stop_on_destroy"`
+	WaitForIP          types.Bool    `tfsdk:"wait_for_ip"`
+	IPWaitTimeout      types.Int64   `tfsdk:"ip_wait_timeout_seconds"`
+	Desktops           types.List    `tfsdk:"desktops"`
+}
+
+// desktopObjectType es el tipo de objeto usado en la lista computed "desktops".
+var desktopObjectType = types.ObjectType{
+	AttrTypes: map[string]attr.Type{
+		"id":        types.StringType,
+		"name":      types.StringType,
+		"ip":        types.StringType,
+		"user":      types.StringType,
+		"user_name": types.StringType,
+	},
+}
+
+// emptyDesktopsList devuelve una lista vacía (nunca null) del tipo de objeto desktop.
+func emptyDesktopsList() types.List {
+	return types.ListValueMust(desktopObjectType, []attr.Value{})
+}
+
+// desktopsToTerraformList convierte los desktops del deployment en la lista computed.
+func desktopsToTerraformList(desktops []client.DeploymentDesktop) types.List {
+	values := make([]attr.Value, len(desktops))
+	for i, d := range desktops {
+		values[i] = types.ObjectValueMust(desktopObjectType.AttrTypes, map[string]attr.Value{
+			"id":        types.StringValue(d.DesktopID),
+			"name":      types.StringValue(d.Name),
+			"ip":        types.StringValue(d.IP),
+			"user":      types.StringValue(d.UserID),
+			"user_name": types.StringValue(d.UserName),
+		})
+	}
+	return types.ListValueMust(desktopObjectType, values)
+}
+
+// startAndWaitForIPs arranca el deployment y espera a que sus desktops tengan IP.
+// Nunca añade errores, solo warnings: el deployment ya existe en Isard y un
+// error dejaría el apply a medias con el deployment marcado para recrear.
+func (r *deploymentResource) startAndWaitForIPs(deploymentID string, timeoutSeconds int64, diags *diag.Diagnostics) types.List {
+	desktops, pendientes, err := r.client.StartDeploymentAndWaitForIPs(deploymentID, int(timeoutSeconds))
+	if err != nil {
+		diags.AddWarning(
+			"No se pudo obtener la IP de los desktops del deployment",
+			fmt.Sprintf("El deployment (ID: %s) se ha creado/actualizado, pero falló la espera de IPs: %s. "+
+				"La lista desktops se rellenará en el próximo refresh si los desktops están arrancados.", deploymentID, err.Error()),
+		)
+		return emptyDesktopsList()
+	}
+
+	if len(pendientes) > 0 {
+		diags.AddWarning(
+			"Algunos desktops no reportaron IP a tiempo",
+			fmt.Sprintf("Los siguientes desktops del deployment (ID: %s) no tenían IP asignada tras %d segundos: %s",
+				deploymentID, timeoutSeconds, strings.Join(pendientes, ", ")),
+		)
+	}
+
+	return desktopsToTerraformList(desktops)
 }
 
 var deploymentAllowedAttrTypes = map[string]attr.Type{
@@ -188,6 +248,46 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Default:             booldefault.StaticBool(false),
 				MarkdownDescription: "Si es true, detiene todas las máquinas virtuales del deployment antes de eliminarlo (por defecto: false)",
 			},
+			"wait_for_ip": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Si es true, arranca los desktops del deployment tras crearlo/actualizarlo y espera a que reporten IP (wireguard) antes de terminar el apply. Las VMs quedan encendidas (por defecto: false)",
+			},
+			"ip_wait_timeout_seconds": schema.Int64Attribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             int64default.StaticInt64(300),
+				MarkdownDescription: "Tiempo máximo en segundos a esperar a que los desktops reporten IP cuando wait_for_ip es true (por defecto: 300)",
+			},
+			"desktops": schema.ListNestedAttribute{
+				Computed:            true,
+				MarkdownDescription: "Lista de desktops del deployment con su IP (se rellena cuando wait_for_ip es true, o al refrescar si hay desktops arrancados con IP)",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"id": schema.StringAttribute{
+							Computed:            true,
+							MarkdownDescription: "Identificador del desktop",
+						},
+						"name": schema.StringAttribute{
+							Computed:            true,
+							MarkdownDescription: "Nombre del desktop",
+						},
+						"ip": schema.StringAttribute{
+							Computed:            true,
+							MarkdownDescription: "IP (wireguard) del desktop. Vacía si el desktop no está arrancado o aún no la ha reportado",
+						},
+						"user": schema.StringAttribute{
+							Computed:            true,
+							MarkdownDescription: "ID del usuario propietario del desktop",
+						},
+						"user_name": schema.StringAttribute{
+							Computed:            true,
+							MarkdownDescription: "Nombre de usuario (username) del propietario del desktop",
+						},
+					},
+				},
+			},
 		},
 	}
 }
@@ -263,11 +363,20 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 	// huérfano fuera del estado de Terraform.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), plan.ID)...)
 
+	plan.Desktops = emptyDesktopsList()
 	if found := r.readInto(ctx, &plan, &resp.Diagnostics); !found && !resp.Diagnostics.HasError() {
 		resp.Diagnostics.AddError("Error leyendo el deployment creado", fmt.Sprintf("El deployment %s no aparece tras crearlo", deploymentID))
 	}
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Si wait_for_ip es true, arrancar el deployment y esperar a que los
+	// desktops reporten IP. Se guarda antes el estado para que el deployment
+	// no quede fuera de Terraform si la espera se interrumpe.
+	if plan.WaitForIP.ValueBool() {
+		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+		plan.Desktops = r.startAndWaitForIPs(deploymentID, plan.IPWaitTimeout.ValueInt64(), &resp.Diagnostics)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
@@ -330,6 +439,25 @@ func (r *deploymentResource) readInto(ctx context.Context, m *deploymentResource
 		owner = claims.UserID
 	}
 	m.Allowed = deploymentAllowedFromAPI(ctx, m.Allowed, groups, users, owner, diags)
+
+	// desktops: se actualiza si algún desktop arrancado tiene IP. Si el
+	// deployment está parado se mantiene lo que hubiera en el estado, para no
+	// crear diferencias en cada plan.
+	if m.Desktops.IsNull() || m.Desktops.IsUnknown() {
+		m.Desktops = emptyDesktopsList()
+	}
+	if len(deployment.Desktops) > 0 {
+		if err := r.client.DeploymentDesktopIPs(id, deployment.Desktops); err != nil {
+			diags.AddWarning("No se pudieron leer las IPs de los desktops", err.Error())
+		} else {
+			for _, d := range deployment.Desktops {
+				if d.IP != "" {
+					m.Desktops = desktopsToTerraformList(deployment.Desktops)
+					break
+				}
+			}
+		}
+	}
 
 	// El hardware se lee de un desktop del deployment (todos comparten la
 	// misma configuración): es el valor real, también si alguien lo ha
@@ -439,11 +567,19 @@ func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 
 	plan.ID = state.ID
+	plan.Desktops = state.Desktops
 	if found := r.readInto(ctx, &plan, &resp.Diagnostics); !found && !resp.Diagnostics.HasError() {
 		resp.Diagnostics.AddError("Error leyendo el deployment", fmt.Sprintf("El deployment %s ya no existe", id))
 	}
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Si wait_for_ip es true, (re)arrancar el deployment y esperar a que los
+	// desktops reporten IP (una edición con VMs arrancadas las deja paradas).
+	// Si es false, se mantiene lo que hubiera en el estado.
+	if plan.WaitForIP.ValueBool() {
+		plan.Desktops = r.startAndWaitForIPs(id, plan.IPWaitTimeout.ValueInt64(), &resp.Diagnostics)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }

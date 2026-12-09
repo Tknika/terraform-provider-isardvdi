@@ -39,10 +39,7 @@ resource "isardvdi_deployment" "with_ip" {
   ip_wait_timeout_seconds = 300
 
   allowed = {
-    roles      = []
-    categories = []
-    groups     = ["students-group-id"]
-    users      = []
+    groups = ["students-group-id"]
   }
 }
 
