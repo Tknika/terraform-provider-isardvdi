@@ -210,6 +210,16 @@ go build -o terraform-provider-isardvdi
 go test ./...
 ```
 
+### Especificación de la API de Isard
+
+El provider usa la API v4 de Isard. Cada servidor publica su especificación OpenAPI, que coincide siempre con la versión instalada:
+
+```bash
+curl https://<servidor-isard>/api/v4/openapi.json -o openapi.json
+```
+
+No se guarda en el repositorio porque cambia entre versiones de Isard.
+
 ### Depuración
 
 Para habilitar logs detallados:
