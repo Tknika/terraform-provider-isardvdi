@@ -314,7 +314,7 @@ func (r *networkInterfaceResource) Read(ctx context.Context, req resource.ReadRe
 	// Get refreshed interface value from Isard
 	iface, err := r.client.GetNetworkInterface(state.ID.ValueString())
 	if err != nil {
-		if err.Error() == "network interface not found" {
+		if client.IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}

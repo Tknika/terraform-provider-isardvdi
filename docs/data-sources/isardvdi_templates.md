@@ -7,7 +7,7 @@ description: |-
 
 # Data Source: isardvdi_templates
 
-Obtiene la lista de templates disponibles para el usuario autenticado en Isard VDI.
+Obtiene la lista de templates propios del usuario autenticado en Isard VDI (`GET /api/v4/items/templates`).
 
 ## Ejemplo de Uso
 
@@ -100,20 +100,20 @@ Los siguientes argumentos son soportados:
 - `templates` - Lista de objetos template. Cada objeto template contiene:
   - `id` - ID único del template.
   - `name` - Nombre del template.
-  - `category` - ID de la categoría a la que pertenece el template.
-  - `group` - ID del grupo al que pertenece el template.
-  - `user_id` - ID del usuario propietario del template.
-  - `icon` - Nombre del icono asociado al template.
+  - `category` - ID de la categoría del propietario del template (el usuario autenticado).
+  - `group` - ID del grupo del propietario del template (el usuario autenticado).
+  - `user_id` - ID del usuario propietario del template (el usuario autenticado).
+  - `icon` - **Obsoleto, siempre null.** La API v4 ya no devuelve el icono del template.
   - `description` - Descripción del template.
   - `enabled` - Boolean indicando si el template está habilitado.
   - `status` - Estado actual del template (ej: `"Stopped"`).
-  - `desktop_size` - Tamaño del disco del desktop en bytes.
+  - `desktop_size` - **Obsoleto, siempre null.** La API v4 ya no devuelve el tamaño del disco.
 
 ## Comportamiento del Filtrado
 
 El filtrado por nombre funciona de la siguiente manera:
 
-1. **Sin filtro:** Devuelve todos los templates disponibles para el usuario
+1. **Sin filtro:** Devuelve todos los templates propios del usuario
 2. **Con filtro:** Devuelve solo los templates cuyo nombre contenga el string especificado
 3. **Case-insensitive:** No distingue entre mayúsculas y minúsculas
 4. **Substring match:** Busca el filtro como parte del nombre, no requiere coincidencia exacta
@@ -180,7 +180,6 @@ output "templates_info" {
     template.name => {
       id          = template.id
       description = template.description
-      size_gb     = template.desktop_size / 1024 / 1024 / 1024
       enabled     = template.enabled
       status      = template.status
     }

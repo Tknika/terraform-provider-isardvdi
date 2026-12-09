@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -42,7 +44,7 @@ type vmResourceModel struct {
 	NetworkInterfaces  types.List    `tfsdk:"network_interfaces"`
 	ISOs               types.List    `tfsdk:"isos"`
 	Floppies           types.List    `tfsdk:"floppies"`
-	Viewers            types.List    `tfsdk:"viewers"`
+	Viewers            types.Set     `tfsdk:"viewers"`
 	ForceStopOnDestroy types.Bool    `tfsdk:"force_stop_on_destroy"`
 }
 
@@ -77,7 +79,10 @@ func (r *vmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			},
 			"template_id": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "ID de la plantilla a utilizar para crear el desktop",
+				MarkdownDescription: "ID de la plantilla a utilizar para crear el desktop. Cambiarlo recrea el desktop.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
 			},
 			"vcpus": schema.Int64Attribute{
 				Optional:            true,
@@ -110,10 +115,10 @@ func (r *vmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 				Optional:            true,
 				MarkdownDescription: "Lista de IDs de medios floppy a adjuntar al desktop",
 			},
-			"viewers": schema.ListAttribute{
+			"viewers": schema.SetAttribute{
 				ElementType:         types.StringType,
 				Optional:            true,
-				MarkdownDescription: "Lista de viewers habilitados (ej: ['browser_vnc', 'file_spice', 'file_rdpgw', 'browser_rdp']). Si no se especifica, se usan los del template.",
+				MarkdownDescription: "Lista de viewers habilitados (ej: ['browser_vnc', 'file_spice', 'file_rdpgw', 'browser_rdp']). Si no se especifica, se usan los del template. El orden no importa.",
 			},
 			"force_stop_on_destroy": schema.BoolAttribute{
 				Optional:            true,
@@ -145,76 +150,95 @@ func (r *vmResource) Configure(_ context.Context, req resource.ConfigureRequest,
 	r.client = client
 }
 
+// stringList lee una lista de strings del plan. Devuelve nil si es null o
+// desconocida (no se envía a Isard).
+func stringList(ctx context.Context, l types.List, diags *diag.Diagnostics) []string {
+	if l.IsNull() || l.IsUnknown() {
+		return nil
+	}
+	out := []string{}
+	diags.Append(l.ElementsAs(ctx, &out, false)...)
+	return out
+}
+
+// stringSet lee un set de strings del plan. Devuelve nil si es null o
+// desconocido (no se envía a Isard).
+func stringSet(ctx context.Context, s types.Set, diags *diag.Diagnostics) []string {
+	if s.IsNull() || s.IsUnknown() {
+		return nil
+	}
+	out := []string{}
+	diags.Append(s.ElementsAs(ctx, &out, false)...)
+	return out
+}
+
+// listFromAPI devuelve el valor a guardar en el estado para una lista
+// opcional: si el usuario no la configuró (null) se deja null; si no, se usa
+// lo que devuelve Isard.
+func listFromAPI(ctx context.Context, current types.List, api []string, diags *diag.Diagnostics) types.List {
+	if current.IsNull() {
+		return current
+	}
+	v, d := types.ListValueFrom(ctx, types.StringType, api)
+	diags.Append(d...)
+	return v
+}
+
+// setFromAPI es como listFromAPI para atributos sin orden.
+func setFromAPI(ctx context.Context, current types.Set, api []string, diags *diag.Diagnostics) types.Set {
+	if current.IsNull() {
+		return current
+	}
+	v, d := types.SetValueFrom(ctx, types.StringType, api)
+	diags.Append(d...)
+	return v
+}
+
+// applyDesktop copia en el modelo los valores reales del desktop.
+func applyDesktop(ctx context.Context, m *vmResourceModel, d *client.Desktop, diags *diag.Diagnostics) {
+	m.Name = types.StringValue(d.Name)
+	m.Description = types.StringValue(d.Description)
+	m.VCPUs = types.Int64Value(d.VCPUs)
+	m.Memory = types.Float64Value(d.Memory)
+	m.NetworkInterfaces = listFromAPI(ctx, m.NetworkInterfaces, d.Interfaces, diags)
+	m.ISOs = listFromAPI(ctx, m.ISOs, d.ISOs, diags)
+	m.Floppies = listFromAPI(ctx, m.Floppies, d.Floppies, diags)
+	m.Viewers = setFromAPI(ctx, m.Viewers, d.Viewers, diags)
+}
+
 // Create creates a new resource.
 func (r *vmResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan vmResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Preparar hardware personalizado si se especifica
-	var vcpus *int64
-	var memory *float64
-	var interfaces []string
-	var isos []string
-	var floppies []string
-
+	name := plan.Name.ValueString()
+	spec := client.DesktopSpec{
+		Name:       &name,
+		Interfaces: stringList(ctx, plan.NetworkInterfaces, &resp.Diagnostics),
+		ISOs:       stringList(ctx, plan.ISOs, &resp.Diagnostics),
+		Floppies:   stringList(ctx, plan.Floppies, &resp.Diagnostics),
+		Viewers:    stringSet(ctx, plan.Viewers, &resp.Diagnostics),
+	}
+	if !plan.Description.IsNull() && !plan.Description.IsUnknown() {
+		d := plan.Description.ValueString()
+		spec.Description = &d
+	}
 	if !plan.VCPUs.IsNull() && !plan.VCPUs.IsUnknown() {
 		v := plan.VCPUs.ValueInt64()
-		vcpus = &v
+		spec.VCPUs = &v
 	}
-
 	if !plan.Memory.IsNull() && !plan.Memory.IsUnknown() {
 		m := plan.Memory.ValueFloat64()
-		memory = &m
+		spec.Memory = &m
+	}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
-	if !plan.NetworkInterfaces.IsNull() && !plan.NetworkInterfaces.IsUnknown() {
-		diags := plan.NetworkInterfaces.ElementsAs(ctx, &interfaces, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-
-	if !plan.ISOs.IsNull() && !plan.ISOs.IsUnknown() {
-		diags := plan.ISOs.ElementsAs(ctx, &isos, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-
-	if !plan.Floppies.IsNull() && !plan.Floppies.IsUnknown() {
-		diags := plan.Floppies.ElementsAs(ctx, &floppies, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-
-	var viewers []string
-	if !plan.Viewers.IsNull() && !plan.Viewers.IsUnknown() {
-		diags := plan.Viewers.ElementsAs(ctx, &viewers, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-
-	// Crear el persistent desktop usando la API
-	desktopID, err := r.client.CreatePersistentDesktop(
-		plan.Name.ValueString(),
-		plan.Description.ValueString(),
-		plan.TemplateID.ValueString(),
-		vcpus,
-		memory,
-		interfaces,
-		isos,
-		floppies,
-	)
+	desktopID, err := r.client.CreatePersistentDesktop(plan.TemplateID.ValueString(), spec)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error creando el persistent desktop",
@@ -222,52 +246,39 @@ func (r *vmResource) Create(ctx context.Context, req resource.CreateRequest, res
 		)
 		return
 	}
-
-	// Actualizar el plan con el ID devuelto por la API
 	plan.ID = types.StringValue(desktopID)
 
-	// vcpus, memory y description son Optional+Computed: si no se especificaron, el plan los
-	// deja como desconocidos y hay que resolverlos con los valores reales del
-	// desktop (heredados del template), o Terraform rechaza el resultado.
-	if plan.VCPUs.IsUnknown() || plan.Memory.IsUnknown() || plan.Description.IsUnknown() {
-		desktop, err := r.client.GetDesktop(desktopID)
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Error leyendo el desktop creado",
-				fmt.Sprintf("El desktop %s se creó pero no se pudo leer su hardware: %s", desktopID, err.Error()),
-			)
-			return
-		}
-		if plan.VCPUs.IsUnknown() {
-			plan.VCPUs = types.Int64Value(desktop.VCPUs)
-		}
-		if plan.Memory.IsUnknown() {
-			plan.Memory = types.Float64Value(desktop.Memory)
-		}
-		if plan.Description.IsUnknown() {
-			plan.Description = types.StringValue(desktop.Description)
-		}
-	}
+	// Guardar el id ya, para que si falla la lectura el desktop no quede
+	// huérfano fuera del estado de Terraform.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), plan.ID)...)
 
-	// Escribir el estado
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	// vcpus, memory y description son Optional+Computed: si no se
+	// especificaron hay que resolverlos con los valores reales del desktop
+	// (heredados del template).
+	desktop, err := r.client.GetDesktop(desktopID)
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"Error leyendo el desktop creado",
+			fmt.Sprintf("El desktop %s se creó pero no se pudo leer: %s", desktopID, err.Error()),
+		)
+		return
+	}
+	applyDesktop(ctx, &plan, desktop, &resp.Diagnostics)
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 // Read refreshes the Terraform state with the latest data.
 func (r *vmResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state vmResourceModel
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Obtener el desktop de la API
 	desktop, err := r.client.GetDesktop(state.ID.ValueString())
 	if err != nil {
-		// Si el desktop no existe (404), eliminarlo del estado
-		if err.Error() == "desktop not found" {
+		if client.IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -278,37 +289,93 @@ func (r *vmResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 
-	// Actualizar el estado con los valores de la API
-	state.Name = types.StringValue(desktop.Name)
-	state.Description = types.StringValue(desktop.Description)
-	// /domain/info no siempre incluye create_dict.origin: conservar el valor
-	// del estado si la API no devuelve el template
-	if desktop.TemplateID != "" {
-		state.TemplateID = types.StringValue(desktop.TemplateID)
-	}
+	// La API v4 no devuelve el template de origen: template_id se conserva
+	// del estado.
+	applyDesktop(ctx, &state, desktop, &resp.Diagnostics)
 
-	// No actualizar hardware - la API devuelve valores del template, no los configurados
-	// Mantener los valores del estado de Terraform
-
-	diags = resp.State.Set(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 // Update updates the resource and sets the updated Terraform state on success.
 func (r *vmResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan vmResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	var plan, state vmResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// 1. Usar r.client para actualizar el recurso
-	// err := r.client.UpdateSomething(plan.ID.ValueString(), plan.Name.ValueString())
-	// ...
+	// Enviar solo lo que cambia. Una lista que pasa a null no se envía: Isard
+	// mantiene la configuración actual.
+	var spec client.DesktopSpec
+	changed := false
+	if !plan.Name.Equal(state.Name) {
+		v := plan.Name.ValueString()
+		spec.Name, changed = &v, true
+	}
+	if !plan.Description.IsUnknown() && !plan.Description.Equal(state.Description) {
+		v := plan.Description.ValueString()
+		spec.Description, changed = &v, true
+	}
+	if !plan.VCPUs.IsUnknown() && !plan.VCPUs.Equal(state.VCPUs) {
+		v := plan.VCPUs.ValueInt64()
+		spec.VCPUs, changed = &v, true
+	}
+	if !plan.Memory.IsUnknown() && !plan.Memory.Equal(state.Memory) {
+		v := plan.Memory.ValueFloat64()
+		spec.Memory, changed = &v, true
+	}
+	if !plan.NetworkInterfaces.IsNull() && !plan.NetworkInterfaces.Equal(state.NetworkInterfaces) {
+		spec.Interfaces, changed = stringList(ctx, plan.NetworkInterfaces, &resp.Diagnostics), true
+	}
+	if !plan.ISOs.IsNull() && !plan.ISOs.Equal(state.ISOs) {
+		spec.ISOs, changed = stringList(ctx, plan.ISOs, &resp.Diagnostics), true
+	}
+	if !plan.Floppies.IsNull() && !plan.Floppies.Equal(state.Floppies) {
+		spec.Floppies, changed = stringList(ctx, plan.Floppies, &resp.Diagnostics), true
+	}
+	if !plan.Viewers.IsNull() && !plan.Viewers.Equal(state.Viewers) {
+		spec.Viewers, changed = stringSet(ctx, plan.Viewers, &resp.Diagnostics), true
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	id := state.ID.ValueString()
+	if changed {
+		status, err := r.client.GetDesktopStatus(id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error leyendo el estado del desktop", err.Error())
+			return
+		}
+		if !client.IsDesktopStopped(status) {
+			resp.Diagnostics.AddError(
+				"El desktop no está parado",
+				fmt.Sprintf("Isard solo permite modificar un desktop parado y el desktop %s está en estado %q. Apágalo y vuelve a aplicar.", id, status),
+			)
+			return
+		}
+		if err := r.client.EditDesktop(id, spec); err != nil {
+			resp.Diagnostics.AddError(
+				"Error modificando el desktop",
+				fmt.Sprintf("No se pudo modificar el desktop (ID: %s): %s", id, err.Error()),
+			)
+			return
+		}
+	}
+
+	desktop, err := r.client.GetDesktop(id)
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"Error leyendo el desktop modificado",
+			fmt.Sprintf("No se pudo leer el desktop (ID: %s): %s", id, err.Error()),
+		)
+		return
+	}
+	plan.ID = state.ID
+	applyDesktop(ctx, &plan, desktop, &resp.Diagnostics)
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 // Delete deletes the resource and removes the Terraform state on success.
@@ -330,8 +397,8 @@ func (r *vmResource) Delete(ctx context.Context, req resource.DeleteRequest, res
 				fmt.Sprintf("No se pudo forzar parada de la VM (ID: %s): %s. Se procederá con la eliminación.", state.ID.ValueString(), err.Error()),
 			)
 		} else {
-			// Esperar a que la VM se detenga completamente (máximo 10 segundos con force stop)
-			err = r.client.WaitForDesktopStopped(state.ID.ValueString(), 10)
+			// Esperar a que la VM se detenga completamente
+			err = r.client.WaitForDesktopStopped(state.ID.ValueString(), 60)
 			if err != nil {
 				resp.Diagnostics.AddWarning(
 					"Advertencia al esperar el stop de la VM",

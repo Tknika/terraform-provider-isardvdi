@@ -1,619 +1,251 @@
 package client
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"net/url"
 	"time"
 )
 
-// Deployment representa la estructura de un deployment en la API
+// DeploymentSpec son los datos para crear un deployment de un único tipo de
+// desktop (un template), que es el modelo que expone el provider. La API v4
+// admite varios tipos por deployment (lista "desktops").
+type DeploymentSpec struct {
+	Name            string
+	Description     string
+	TemplateID      string
+	DesktopName     string
+	Visible         bool
+	Groups          interface{} // false o lista de ids
+	Users           interface{} // false o lista de ids
+	UserPermissions []string
+	// Hardware y viewers de los desktops: solo se envían los campos fijados
+	// (Name y Description de Desktop no se usan aquí).
+	Desktop DesktopSpec
+}
+
+// Deployment es lo que el provider lee de GET /item/deployment/{id}.
 type Deployment struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	Description   string                 `json:"description"`
-	TemplateID    string                 `json:"template_id"`
-	DesktopName   string                 `json:"desktop_name"`
-	Visible       bool                   `json:"visible"`
-	Allowed       map[string]interface{} `json:"allowed"`
-	VCPUs         int64                  `json:"vcpus,omitempty"`
-	Memory        float64                `json:"memory,omitempty"`
-	Interfaces    []string               `json:"interfaces,omitempty"`
-	GuestProps    map[string]interface{} `json:"guest_properties,omitempty"`
-	Image         map[string]interface{} `json:"image,omitempty"`
-	UserPerms     []string               `json:"user_permissions,omitempty"`
+	ID          string
+	Name        string
+	Description string
+	Visible     bool
+	// TemplateID y DesktopName son los del primer (y normalmente único) tipo
+	// de desktop del deployment.
+	TemplateID   string
+	DesktopName  string
+	DesktopTypes int
+	Desktops     []DeploymentDesktop
 }
 
-// DeploymentInfo representa la información completa de un deployment
-type DeploymentInfo struct {
-	ID              string                 `json:"id"`
-	Name            string                 `json:"name"`
-	Description     string                 `json:"description"`
-	DesktopName     string                 `json:"desktop_name"`
-	Visible         bool                   `json:"visible"`
-	User            string                 `json:"user"` // propietario
-	TemplateID      string                 `json:"template"`
-	Allowed         map[string]interface{} `json:"allowed"`
-	TotalDesktops   int                    `json:"totalDesktops"`
-	VisibleDesktops int                    `json:"visibleDesktops"`
-	StartedDesktops int                    `json:"startedDesktops"`
-	CreatingDesktops int                   `json:"creatingDesktops"`
+// DeploymentDesktop es un desktop concreto de un usuario del deployment.
+type DeploymentDesktop struct {
+	UserID    string
+	DesktopID string
+	Status    string
 }
 
-// CreateDeployment crea un nuevo deployment
-func (c *Client) CreateDeployment(
-	name string,
-	description string,
-	templateID string,
-	desktopName string,
-	visible bool,
-	allowed map[string]interface{},
-	vcpus *int64,
-	memory *float64,
-	interfaces []string,
-	guestProperties map[string]interface{},
-	image map[string]interface{},
-	userPermissions []string,
-	isos []string,
-	floppies []string,
-) (string, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployments", c.HostURL)
+type deploymentResponse struct {
+	Info struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		TagVisible  bool   `json:"tag_visible"`
+		Desktops    []struct {
+			TagDesktopID string `json:"tag_desktop_id"`
+			Name         string `json:"name"`
+			Template     string `json:"template"`
+		} `json:"desktops"`
+	} `json:"info"`
+	Users []struct {
+		ID       string `json:"id"`
+		Desktops []struct {
+			DesktopID string `json:"desktop_id"`
+			Status    string `json:"status"`
+		} `json:"desktops"`
+	} `json:"users"`
+}
 
-	// Obtener información del template para construir payload completo
-	template, err := c.GetTemplateInfo(templateID)
-	if err != nil {
-		return "", fmt.Errorf("error obteniendo información del template: %w", err)
+func deploymentPath(deploymentID, suffix string) string {
+	return "/item/deployment/" + url.PathEscape(deploymentID) + suffix
+}
+
+// CreateDeployment crea un deployment y devuelve su id. Isard crea un desktop
+// para cada usuario permitido y otro para el propietario.
+func (c *Client) CreateDeployment(spec DeploymentSpec) (string, error) {
+	desktop := spec.Desktop.Payload()
+	desktop["template_id"] = spec.TemplateID
+	desktop["name"] = spec.DesktopName
+
+	userPermissions := spec.UserPermissions
+	if userPermissions == nil {
+		userPermissions = []string{}
 	}
-
-	templateHardware, _ := template["hardware"].(map[string]interface{})
-	templateGuestProps, _ := template["guest_properties"].(map[string]interface{})
-	templateImage, _ := template["image"].(map[string]interface{})
-
-	// Construir el payload básico
 	payload := map[string]interface{}{
-		"name":         name,
-		"description":  description,
-		"template_id":  templateID,
-		"desktop_name": desktopName,
-		"visible":      visible,
-		"allowed":      allowed,
+		"name":             spec.Name,
+		"description":      spec.Description,
+		"visible":          spec.Visible,
+		"allowed":          map[string]interface{}{"groups": spec.Groups, "users": spec.Users},
+		"user_permissions": userPermissions,
+		"desktops":         []interface{}{desktop},
 	}
 
-	// Agregar user_permissions
-	if len(userPermissions) > 0 {
-		payload["user_permissions"] = userPermissions
-	} else {
-		payload["user_permissions"] = []string{}
+	var resp struct {
+		ID string `json:"id"`
 	}
-
-	// Construir hardware desde el template y aplicar override si se especifica
-	hardware := make(map[string]interface{})
-	
-	// Copiar campos del template
-	if boot_order, ok := templateHardware["boot_order"]; ok {
-		hardware["boot_order"] = boot_order
+	if err := c.apiRequest("POST", "/item/deployment", payload, &resp); err != nil {
+		return "", fmt.Errorf("error creando deployment: %w", err)
 	}
-	if disk_bus, ok := templateHardware["disk_bus"]; ok {
-		hardware["disk_bus"] = disk_bus
+	if resp.ID == "" {
+		return "", fmt.Errorf("error creando deployment: la API no devolvió el id")
 	}
-	if disks, ok := templateHardware["disks"]; ok {
-		hardware["disks"] = disks
-	}
-	
-	// ISOs y Floppies: usar valores especificados o del template
-	if len(isos) > 0 {
-		isoList := make([]map[string]interface{}, len(isos))
-		for i, isoID := range isos {
-			isoList[i] = map[string]interface{}{"id": isoID}
-		}
-		hardware["isos"] = isoList
-	} else if templateISOs, ok := templateHardware["isos"]; ok {
-		hardware["isos"] = templateISOs
-	}
-	
-	if len(floppies) > 0 {
-		floppyList := make([]map[string]interface{}, len(floppies))
-		for i, floppyID := range floppies {
-			floppyList[i] = map[string]interface{}{"id": floppyID}
-		}
-		hardware["floppies"] = floppyList
-	} else if templateFloppies, ok := templateHardware["floppies"]; ok {
-		hardware["floppies"] = templateFloppies
-	}
-	
-	// Siempre incluir videos - requerido por la API
-	if videos, ok := templateHardware["videos"]; ok {
-		hardware["videos"] = videos
-	} else if video, ok := templateHardware["video"]; ok {
-		hardware["videos"] = video
-	} else {
-		hardware["videos"] = []string{"default"}
-	}
-
-	// vcpus y memory: usar valores especificados o del template
-	if vcpus != nil {
-		hardware["vcpus"] = int(*vcpus)
-	} else if templateVCPUs, ok := templateHardware["vcpus"].(float64); ok {
-		hardware["vcpus"] = int(templateVCPUs)
-	} else {
-		hardware["vcpus"] = 2
-	}
-	
-	if memory != nil {
-		hardware["memory"] = int(*memory)
-	} else if templateMemory, ok := templateHardware["memory"].(float64); ok {
-		// Convertir de KiB a GB
-		hardware["memory"] = int(templateMemory / 1024 / 1024)
-	} else {
-		hardware["memory"] = 2
-	}
-	
-	// interfaces: usar valores especificados o del template
-	if len(interfaces) > 0 {
-		hardware["interfaces"] = interfaces
-	} else {
-		hardware["interfaces"] = []string{"default", "wireguard"}
-	}
-	
-	// reservables: siempre ["None"] para que funcione correctamente
-	hardware["reservables"] = map[string]interface{}{"vgpus": []string{"None"}}
-	payload["hardware"] = hardware
-	
-	// guest_properties: combinar valores del template con los especificados
-	finalGuestProps := make(map[string]interface{})
-	
-	// Primero copiar del template si existe
-	if templateGuestProps != nil {
-		for k, v := range templateGuestProps {
-			finalGuestProps[k] = v
-		}
-	}
-	
-	// Luego sobrescribir/añadir con valores especificados
-	if len(guestProperties) > 0 {
-		for k, v := range guestProperties {
-			finalGuestProps[k] = v
-		}
-	}
-	
-	payload["guest_properties"] = finalGuestProps
-
-	// image: usar valores especificados o del template
-	if len(image) > 0 {
-		payload["image"] = image
-	} else if templateImage != nil {
-		payload["image"] = templateImage
-	} else {
-		payload["image"] = map[string]interface{}{"type": "user"}
-	}
-
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("error codificando JSON: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", reqURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("error creando la petición POST: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("error ejecutando POST: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("error creando deployment (status %d): %s", res.StatusCode, string(body))
-	}
-
-	// Parsear la respuesta para obtener el ID
-	var response map[string]interface{}
-	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("error parseando respuesta JSON: %w", err)
-	}
-
-	deploymentID, ok := response["id"].(string)
-	if !ok {
-		return "", fmt.Errorf("no se encontró el ID en la respuesta: %s", string(body))
-	}
-
-	return deploymentID, nil
+	return resp.ID, nil
 }
 
-// GetDeployment obtiene la información de un deployment
-func (c *Client) GetDeployment(deploymentID string) (*DeploymentInfo, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployment/%s", c.HostURL, deploymentID)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando la petición GET: %w", err)
+// GetDeployment obtiene un deployment. Devuelve un error que cumple
+// IsNotFound si no existe.
+func (c *Client) GetDeployment(deploymentID string) (*Deployment, error) {
+	var resp deploymentResponse
+	if err := c.apiRequest("GET", deploymentPath(deploymentID, ""), nil, &resp); err != nil {
+		return nil, err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
+	d := &Deployment{
+		ID:           deploymentID,
+		Name:         resp.Info.Name,
+		Description:  resp.Info.Description,
+		Visible:      resp.Info.TagVisible,
+		DesktopTypes: len(resp.Info.Desktops),
 	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
+	if len(resp.Info.Desktops) > 0 {
+		d.TemplateID = resp.Info.Desktops[0].Template
+		d.DesktopName = resp.Info.Desktops[0].Name
 	}
-
-	if res.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("deployment not found")
+	for _, u := range resp.Users {
+		for _, desk := range u.Desktops {
+			d.Desktops = append(d.Desktops, DeploymentDesktop{UserID: u.ID, DesktopID: desk.DesktopID, Status: desk.Status})
+		}
 	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo deployment (status %d): %s", res.StatusCode, string(body))
-	}
-
-	// Parsear la respuesta
-	var deployment DeploymentInfo
-	if err := json.Unmarshal(body, &deployment); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta JSON: %w", err)
-	}
-
-	return &deployment, nil
+	return d, nil
 }
 
-// GetDeploymentInfo obtiene información detallada de un deployment para edición
-func (c *Client) GetDeploymentInfo(deploymentID string) (map[string]interface{}, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployment/info/%s", c.HostURL, deploymentID)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando la petición GET: %w", err)
+// GetDeploymentAllowed devuelve los grupos y usuarios permitidos (false o
+// lista de ids). Isard incluye siempre al propietario en users.
+func (c *Client) GetDeploymentAllowed(deploymentID string) (groups, users interface{}, err error) {
+	var resp struct {
+		Selected struct {
+			Groups interface{} `json:"groups"`
+			Users  interface{} `json:"users"`
+		} `json:"selected"`
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
+	if err := c.apiRequest("GET", deploymentPath(deploymentID, "/get-allowed"), nil, &resp); err != nil {
+		return nil, nil, err
 	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("deployment not found")
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo deployment info (status %d): %s", res.StatusCode, string(body))
-	}
-
-	// Parsear la respuesta
-	var deploymentInfo map[string]interface{}
-	if err := json.Unmarshal(body, &deploymentInfo); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta JSON: %w", err)
-	}
-
-	return deploymentInfo, nil
+	return resp.Selected.Groups, resp.Selected.Users, nil
 }
 
-// UpdateDeployment actualiza un deployment existente
-func (c *Client) UpdateDeployment(deploymentID string, updateData map[string]interface{}) error {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployment/%s", c.HostURL, deploymentID)
-
-	jsonData, err := json.Marshal(updateData)
-	if err != nil {
-		return fmt.Errorf("error codificando JSON: %w", err)
-	}
-
-	put := func() (int, []byte, error) {
-		req, err := http.NewRequest("PUT", reqURL, bytes.NewBuffer(jsonData))
-		if err != nil {
-			return 0, nil, fmt.Errorf("error creando la petición PUT: %w", err)
-		}
-
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-		req.Header.Set("Content-Type", "application/json")
-
-		res, err := c.HTTPClient.Do(req)
-		if err != nil {
-			return 0, nil, fmt.Errorf("error ejecutando PUT: %w", err)
-		}
-		defer res.Body.Close()
-
-		body, err := io.ReadAll(res.Body)
-		if err != nil {
-			return 0, nil, fmt.Errorf("error leyendo respuesta: %w", err)
-		}
-		return res.StatusCode, body, nil
-	}
-
-	status, body, err := put()
-	if err != nil {
+// withStoppedDeployment ejecuta op y, si Isard la rechaza con 428 porque hay
+// desktops arrancados, los detiene, espera y la reintenta una vez. Los
+// desktops quedan parados; el llamante decide si volver a arrancarlos.
+func (c *Client) withStoppedDeployment(deploymentID string, op func() error) error {
+	err := op()
+	if !IsStatus(err, 428) {
 		return err
 	}
-
-	// Isard no permite editar un deployment con desktops arrancados (428):
-	// detenerlos, esperar y reintentar, igual que en DeleteDeployment.
-	// Los desktops quedan parados; el llamante decide si volver a arrancarlos.
-	if status == http.StatusPreconditionRequired {
-		if stopErr := c.StopDeployment(deploymentID); stopErr != nil {
-			return fmt.Errorf("error actualizando deployment (status %d): %s (intento detener VMs falló: %v)", status, string(body), stopErr)
-		}
-		if waitErr := c.WaitForDeploymentStopped(deploymentID, 120); waitErr != nil {
-			return fmt.Errorf("error actualizando deployment: las VMs no se detuvieron a tiempo: %w", waitErr)
-		}
-
-		status, body, err = put()
-		if err != nil {
-			return err
-		}
+	if stopErr := c.StopDeployment(deploymentID, true); stopErr != nil {
+		return fmt.Errorf("%w (no se pudieron detener los desktops: %v)", err, stopErr)
 	}
-
-	if status != http.StatusOK {
-		return fmt.Errorf("error actualizando deployment (status %d): %s", status, string(body))
+	if waitErr := c.WaitForDeploymentStopped(deploymentID, 120); waitErr != nil {
+		return fmt.Errorf("los desktops no se detuvieron a tiempo: %w", waitErr)
 	}
+	return op()
+}
 
+// EditDeployment modifica un deployment de un único tipo de desktop. payload
+// solo debe llevar los campos que cambian: name, description, visible,
+// user_permissions y los campos "planos" desktop_name, hardware y
+// guest_properties, que Isard aplica a todos los desktops. Si hay desktops
+// arrancados se detienen antes.
+func (c *Client) EditDeployment(deploymentID string, payload map[string]interface{}) error {
+	err := c.withStoppedDeployment(deploymentID, func() error {
+		return c.apiRequest("PUT", deploymentPath(deploymentID, "/edit"), payload, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("error editando deployment: %w", err)
+	}
 	return nil
 }
 
-// DeleteDeployment elimina un deployment
+// EditDeploymentUsers cambia los grupos y usuarios del deployment. Isard borra
+// los desktops de quien deja de tener acceso y crea los de los nuevos.
+func (c *Client) EditDeploymentUsers(deploymentID string, groups, users interface{}) error {
+	payload := map[string]interface{}{"allowed": map[string]interface{}{"groups": groups, "users": users}}
+	err := c.withStoppedDeployment(deploymentID, func() error {
+		return c.apiRequest("PUT", deploymentPath(deploymentID, "/edit-users"), payload, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("error cambiando los usuarios del deployment: %w", err)
+	}
+	return nil
+}
+
+// DeleteDeployment elimina un deployment y sus desktops (no falla si ya no
+// existe). Si Isard lo rechaza porque hay desktops arrancados, los detiene antes.
 func (c *Client) DeleteDeployment(deploymentID string, permanent bool) error {
-	permanentStr := "false"
-	if permanent {
-		permanentStr = "true"
+	path := deploymentPath(deploymentID, fmt.Sprintf("?permanent=%t", permanent))
+	err := c.withStoppedDeployment(deploymentID, func() error {
+		return c.apiRequest("DELETE", path, nil, nil)
+	})
+	if err != nil && !IsNotFound(err) {
+		return fmt.Errorf("error eliminando deployment: %w", err)
 	}
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployments/%s/%s", c.HostURL, deploymentID, permanentStr)
-
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("error creando la petición DELETE: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("error ejecutando DELETE: %w", err)
-	}
-	defer res.Body.Close()
-
-	// Leer el body para obtener información de error si es necesario
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	// Considerar éxito los códigos 200, 204 (No Content) y 404 (ya no existe)
-	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotFound {
-		return nil
-	}
-
-	// Si es error 428 (Precondition Required), las VMs deben detenerse primero
-	if res.StatusCode == 428 {
-		// Intentar detener las VMs del deployment
-		stopErr := c.StopDeployment(deploymentID)
-		if stopErr != nil {
-			// Si falla al detener, retornar el error original
-			return fmt.Errorf("error eliminando deployment (status %d): %s (intento detener VMs falló: %v)", res.StatusCode, string(body), stopErr)
-		}
-		
-		// Esperar a que las VMs se detengan (máximo 60 segundos)
-		// Las VMs recién creadas pueden tardar más en detenerse
-		waitErr := c.WaitForDeploymentStopped(deploymentID, 60)
-		if waitErr != nil {
-			// Si timeout esperando, aún intentar eliminar una vez más
-			// Dar 10 segundos adicionales por si todavía se están deteniendo
-			time.Sleep(10 * time.Second)
-		}
-		
-		// Reintentar la eliminación
-		req2, err := http.NewRequest("DELETE", reqURL, nil)
-		if err != nil {
-			return fmt.Errorf("error creando la petición DELETE (reintento): %w", err)
-		}
-
-		req2.Header.Set("Authorization", "Bearer "+c.Token)
-		req2.Header.Set("Content-Type", "application/json")
-
-		res2, err := c.HTTPClient.Do(req2)
-		if err != nil {
-			return fmt.Errorf("error ejecutando DELETE (reintento): %w", err)
-		}
-		defer res2.Body.Close()
-
-		body2, err := io.ReadAll(res2.Body)
-		if err != nil {
-			return fmt.Errorf("error leyendo respuesta (reintento): %w", err)
-		}
-
-		// Verificar si el reintento fue exitoso
-		if res2.StatusCode == http.StatusOK || res2.StatusCode == http.StatusNoContent || res2.StatusCode == http.StatusNotFound {
-			return nil
-		}
-
-		return fmt.Errorf("error eliminando deployment (reintento, status %d): %s", res2.StatusCode, string(body2))
-	}
-
-	return fmt.Errorf("error eliminando deployment (status %d): %s", res.StatusCode, string(body))
+	return nil
 }
 
 // StartDeployment inicia todos los desktops de un deployment
 func (c *Client) StartDeployment(deploymentID string) error {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployments/start/%s", c.HostURL, deploymentID)
-
-	req, err := http.NewRequest("PUT", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("error creando la petición PUT: %w", err)
+	if err := c.apiRequest("PUT", deploymentPath(deploymentID, "/start"), nil, nil); err != nil {
+		return fmt.Errorf("error iniciando deployment: %w", err)
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("error ejecutando PUT: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("error iniciando deployment (status %d): %s", res.StatusCode, string(body))
-	}
-
 	return nil
 }
 
-// StopDeployment detiene todos los desktops de un deployment
-func (c *Client) StopDeployment(deploymentID string) error {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployments/stop/%s", c.HostURL, deploymentID)
-
-	req, err := http.NewRequest("PUT", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("error creando la petición PUT: %w", err)
+// StopDeployment detiene todos los desktops de un deployment. Con force, los
+// desktops arrancados pasan directamente a Stopping (parada forzada).
+func (c *Client) StopDeployment(deploymentID string, force bool) error {
+	payload := map[string]interface{}{"force": force}
+	if err := c.apiRequest("PUT", deploymentPath(deploymentID, "/stop"), payload, nil); err != nil {
+		return fmt.Errorf("error deteniendo deployment: %w", err)
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("error ejecutando PUT: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("error deteniendo deployment (status %d): %s", res.StatusCode, string(body))
-	}
-
 	return nil
 }
 
 // WaitForDeploymentStopped espera a que todos los desktops del deployment estén
-// detenidos. No basta con startedDesktops == 0: los desktops en Stopping o
-// WaitingIP no cuentan como arrancados, pero Isard sigue rechazando con 428 la
-// edición o el borrado mientras no estén en Stopped.
+// en Stopped o Failed: Isard rechaza con 428 la edición o el borrado mientras
+// alguno esté arrancado o parándose.
 func (c *Client) WaitForDeploymentStopped(deploymentID string, maxWaitSeconds int) error {
 	deadline := time.Now().Add(time.Duration(maxWaitSeconds) * time.Second)
 	for {
-		states, err := c.deploymentDesktopStates(deploymentID)
+		d, err := c.GetDeployment(deploymentID)
 		if err != nil {
+			if IsNotFound(err) {
+				return nil
+			}
 			return fmt.Errorf("error obteniendo información del deployment: %w", err)
 		}
 
-		pending := 0
-		for _, st := range states {
-			if st != "Stopped" && st != "Failed" {
-				pending++
+		var pending []string
+		for _, desk := range d.Desktops {
+			if !IsDesktopStopped(desk.Status) {
+				pending = append(pending, desk.Status)
 			}
 		}
-		if pending == 0 {
+		if len(pending) == 0 {
 			return nil
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timeout esperando a que se detengan las VMs del deployment después de %d segundos (estados: %v)", maxWaitSeconds, states)
+			return fmt.Errorf("timeout esperando a que se detengan las VMs del deployment después de %d segundos (estados: %v)", maxWaitSeconds, pending)
 		}
 		time.Sleep(2 * time.Second)
 	}
-}
-
-
-// GetTemplateInfo obtiene información del template necesaria para crear deployments
-func (c *Client) GetTemplateInfo(templateID string) (map[string]interface{}, error) {
-	// Usar el endpoint de templates normal
-	reqURL := fmt.Sprintf("https://%s/api/v3/template/%s", c.HostURL, templateID)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando petición GET: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo template (status %d): %s", res.StatusCode, string(body))
-	}
-
-	var template map[string]interface{}
-	if err := json.Unmarshal(body, &template); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta: %w", err)
-	}
-
-	return template, nil
-}
-
-// deploymentDesktopStates devuelve el estado de cada desktop del deployment.
-func (c *Client) deploymentDesktopStates(deploymentID string) ([]string, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/deployment/%s", c.HostURL, deploymentID)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando la petición GET: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo deployment (status %d): %s", res.StatusCode, string(body))
-	}
-
-	var parsed struct {
-		Desktops []struct {
-			State string `json:"state"`
-		} `json:"desktops"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta JSON: %w", err)
-	}
-
-	states := make([]string, len(parsed.Desktops))
-	for i, d := range parsed.Desktops {
-		states[i] = d.State
-	}
-	return states, nil
 }

@@ -3,12 +3,18 @@ package provider
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tknika/terraform-provider-isardvdi/internal/client"
 )
@@ -60,7 +66,10 @@ func (r *mediaResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"description": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "Descripción del media (máximo 255 caracteres)",
+				MarkdownDescription: "Descripción del media (máximo 255 caracteres). La API no permite cambiarla: modificarla recrea el media.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
 			},
 			"url": schema.StringAttribute{
 				Required:            true,
@@ -71,24 +80,33 @@ func (r *mediaResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"kind": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Tipo de media. Valores comunes: 'iso' (imagen ISO), 'disk' (imagen de disco), 'floppy' (imagen de disquete)",
+				MarkdownDescription: "Tipo de media: `iso` (imagen ISO), `floppy` (imagen de disquete) o `qcow2` (imagen de disco)",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
+				},
+				Validators: []validator.String{
+					stringvalidator.OneOf("iso", "floppy", "qcow2"),
 				},
 			},
 			"allowed": schema.SingleNestedAttribute{
 				Optional:            true,
-				MarkdownDescription: "Configuración de usuarios, grupos y categorías permitidos para usar este media",
+				MarkdownDescription: "Quién puede usar el media, además del propietario. En cada lista: sin definir = nadie, `[]` = todos, con valores = solo esos. Sin el bloque, solo el propietario. Los grupos y usuarios se pueden cambiar sin recrear el media; roles y categorías no (la API no lo permite) y cambiarlos recrea el media.",
 				Attributes: map[string]schema.Attribute{
 					"roles": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de roles permitidos",
+						MarkdownDescription: "Lista de roles permitidos. Cambiarla recrea el media.",
+						PlanModifiers: []planmodifier.List{
+							listplanmodifier.RequiresReplace(),
+						},
 					},
 					"categories": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de IDs de categorías permitidas",
+						MarkdownDescription: "Lista de IDs de categorías permitidas. Cambiarla recrea el media.",
+						PlanModifiers: []planmodifier.List{
+							listplanmodifier.RequiresReplace(),
+						},
 					},
 					"groups": schema.ListAttribute{
 						ElementType:         types.StringType,
@@ -123,66 +141,77 @@ func (r *mediaResource) Configure(_ context.Context, req resource.ConfigureReque
 	r.client = client
 }
 
+var mediaAllowedKeys = []string{"roles", "categories", "groups", "users"}
+
+var mediaAllowedAttrTypes = map[string]attr.Type{
+	"roles":      types.ListType{ElemType: types.StringType},
+	"categories": types.ListType{ElemType: types.StringType},
+	"groups":     types.ListType{ElemType: types.StringType},
+	"users":      types.ListType{ElemType: types.StringType},
+}
+
+// mediaAllowedToAPI convierte el bloque allowed al formato de Isard: una
+// lista sin definir es false (nadie), [] es todos y una lista con valores
+// restringe a esos ids. Devuelve nil si el bloque no está definido.
+func mediaAllowedToAPI(ctx context.Context, obj types.Object, diags *diag.Diagnostics) map[string]interface{} {
+	if obj.IsNull() || obj.IsUnknown() {
+		return nil
+	}
+	out := map[string]interface{}{}
+	attrs := obj.Attributes()
+	for _, k := range mediaAllowedKeys {
+		l, ok := attrs[k].(types.List)
+		if !ok || l.IsNull() || l.IsUnknown() {
+			out[k] = false
+			continue
+		}
+		vals := []string{}
+		diags.Append(l.ElementsAs(ctx, &vals, false)...)
+		out[k] = vals
+	}
+	return out
+}
+
+// mediaAllowedFromAPI construye el bloque allowed a partir de lo que devuelve
+// Isard. Si el usuario no definió el bloque se deja null.
+func mediaAllowedFromAPI(ctx context.Context, current types.Object, api map[string]interface{}, diags *diag.Diagnostics) types.Object {
+	if current.IsNull() {
+		return current
+	}
+	attrs := map[string]attr.Value{}
+	for _, k := range mediaAllowedKeys {
+		items, ok := api[k].([]interface{})
+		if !ok {
+			attrs[k] = types.ListNull(types.StringType)
+			continue
+		}
+		vals := make([]string, 0, len(items))
+		for _, it := range items {
+			if s, ok := it.(string); ok {
+				vals = append(vals, s)
+			}
+		}
+		l, d := types.ListValueFrom(ctx, types.StringType, vals)
+		diags.Append(d...)
+		attrs[k] = l
+	}
+	obj, d := types.ObjectValue(mediaAllowedAttrTypes, attrs)
+	diags.Append(d...)
+	return obj
+}
+
 func (r *mediaResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan mediaResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Construir el mapa allowed si se especifica
-	var allowed map[string]interface{}
-	if !plan.Allowed.IsNull() {
-		allowedAttrs := plan.Allowed.Attributes()
-		allowed = make(map[string]interface{})
-
-		if rolesAttr, ok := allowedAttrs["roles"]; ok {
-			if roles, ok := rolesAttr.(types.List); ok && !roles.IsNull() {
-				var rolesList []string
-				diags := roles.ElementsAs(ctx, &rolesList, false)
-				resp.Diagnostics.Append(diags...)
-				if !resp.Diagnostics.HasError() && len(rolesList) > 0 {
-					allowed["roles"] = rolesList
-				}
-			}
-		}
-
-		if categoriesAttr, ok := allowedAttrs["categories"]; ok {
-			if categories, ok := categoriesAttr.(types.List); ok && !categories.IsNull() {
-				var categoriesList []string
-				diags := categories.ElementsAs(ctx, &categoriesList, false)
-				resp.Diagnostics.Append(diags...)
-				if !resp.Diagnostics.HasError() && len(categoriesList) > 0 {
-					allowed["categories"] = categoriesList
-				}
-			}
-		}
-
-		if groupsAttr, ok := allowedAttrs["groups"]; ok {
-			if groups, ok := groupsAttr.(types.List); ok && !groups.IsNull() {
-				var groupsList []string
-				diags := groups.ElementsAs(ctx, &groupsList, false)
-				resp.Diagnostics.Append(diags...)
-				if !resp.Diagnostics.HasError() && len(groupsList) > 0 {
-					allowed["groups"] = groupsList
-				}
-			}
-		}
-
-		if usersAttr, ok := allowedAttrs["users"]; ok {
-			if users, ok := usersAttr.(types.List); ok && !users.IsNull() {
-				var usersList []string
-				diags := users.ElementsAs(ctx, &usersList, false)
-				resp.Diagnostics.Append(diags...)
-				if !resp.Diagnostics.HasError() && len(usersList) > 0 {
-					allowed["users"] = usersList
-				}
-			}
-		}
+	allowed := mediaAllowedToAPI(ctx, plan.Allowed, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
-	// Crear el media usando la API
 	mediaID, err := r.client.CreateMedia(
 		plan.Name.ValueString(),
 		plan.Description.ValueString(),
@@ -190,7 +219,6 @@ func (r *mediaResource) Create(ctx context.Context, req resource.CreateRequest, 
 		plan.Kind.ValueString(),
 		allowed,
 	)
-
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error creando el media",
@@ -200,96 +228,106 @@ func (r *mediaResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 
 	plan.ID = types.StringValue(mediaID)
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	// Esperar a que termine la descarga: hasta entonces Isard no deja adjuntar
+	// el media a desktops ni deployments. Si falla, el media queda en el
+	// estado y Terraform lo marca para recrear.
+	if err := r.client.WaitForMediaDownloaded(mediaID, mediaDownloadTimeout); err != nil {
+		resp.Diagnostics.AddError(
+			"Error descargando el media",
+			fmt.Sprintf("El media %s se creó pero su descarga no terminó: %s", mediaID, err.Error()),
+		)
+	}
 }
+
+// mediaDownloadTimeout es lo máximo que se espera a que Isard descargue un media.
+const mediaDownloadTimeout = 60 * time.Minute
 
 func (r *mediaResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state mediaResourceModel
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	media, err := r.client.GetMedia(state.ID.ValueString())
 	if err != nil {
-		// Si el media no se encuentra, eliminarlo del state
-		resp.State.RemoveResource(ctx)
+		if client.IsNotFound(err) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddError(
+			"Error leyendo el media",
+			fmt.Sprintf("No se pudo leer el media (ID: %s): %s", state.ID.ValueString(), err.Error()),
+		)
 		return
 	}
 
-	// Si el media está en estado "deleted", eliminarlo del state
-	if media.Status == "deleted" {
+	// Un media borrado puede seguir visible un tiempo con estos estados
+	if media.Status == "deleted" || media.Status == "Deleting" {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 
 	state.Name = types.StringValue(media.Name)
-	state.Description = types.StringValue(media.Description)
-	// No actualizamos URL y Kind porque son inmutables
+	if !state.Description.IsNull() || media.Description != "" {
+		state.Description = types.StringValue(media.Description)
+	}
+	state.Kind = types.StringValue(media.Kind)
+	// La API v4 no devuelve la URL de un media: se conserva la del estado
+	state.Allowed = mediaAllowedFromAPI(ctx, state.Allowed, media.Allowed, &resp.Diagnostics)
 
-	diags = resp.State.Set(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *mediaResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan mediaResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	var plan, state mediaResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Los medias en Isard VDI no soportan actualización de los campos principales
-	// Solo se puede recrear, por lo que name, url y kind tienen RequiresReplace
-	// La descripción tampoco se puede actualizar directamente vía API
+	// name, description, url, kind, roles y categories fuerzan la recreación:
+	// lo único que la API v4 permite cambiar son los grupos y usuarios.
+	if !plan.Allowed.Equal(state.Allowed) {
+		allowed := mediaAllowedToAPI(ctx, plan.Allowed, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		var groups, users interface{} = false, false
+		if allowed != nil {
+			groups, users = allowed["groups"], allowed["users"]
+		}
+		if err := r.client.UpdateMediaAllowed(state.ID.ValueString(), groups, users); err != nil {
+			resp.Diagnostics.AddError(
+				"Error actualizando el media",
+				fmt.Sprintf("No se pudieron actualizar los permisos del media (ID: %s): %s", state.ID.ValueString(), err.Error()),
+			)
+			return
+		}
+	}
 
-	resp.Diagnostics.AddWarning(
-		"Actualización limitada",
-		"Los medias no soportan actualización de sus propiedades. Para modificar un media, debe eliminarse y recrearse.",
-	)
-
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	plan.ID = state.ID
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 func (r *mediaResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state mediaResourceModel
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Primero verificar el estado actual del media
-	media, err := r.client.GetMedia(state.ID.ValueString())
-	if err != nil {
-		// Si el media no existe, no hay nada que eliminar
-		resp.Diagnostics.AddWarning(
-			"Media no encontrado",
-			fmt.Sprintf("El media (ID: %s) no se encontró, puede haber sido eliminado manualmente", state.ID.ValueString()),
-		)
-		return
-	}
-
-	// Si ya está en estado deleted, no intentar eliminarlo
-	if media.Status == "deleted" {
-		resp.Diagnostics.AddWarning(
-			"Media ya eliminado",
-			fmt.Sprintf("El media (ID: %s) ya está en estado 'deleted'", state.ID.ValueString()),
-		)
-		return
-	}
-
-	err = r.client.DeleteMedia(state.ID.ValueString())
-	if err != nil {
+	if err := r.client.DeleteMedia(state.ID.ValueString()); err != nil {
 		resp.Diagnostics.AddError(
 			"Error eliminando el media",
 			fmt.Sprintf("No se pudo eliminar el media (ID: %s): %s", state.ID.ValueString(), err.Error()),
 		)
-		return
 	}
 }
 

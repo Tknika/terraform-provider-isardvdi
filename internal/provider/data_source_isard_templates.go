@@ -45,7 +45,7 @@ func (d *templatesDataSource) Metadata(_ context.Context, req datasource.Metadat
 
 func (d *templatesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Fetches the list of available templates from Isard VDI.",
+		Description: "Fetches the templates owned by the authenticated user in Isard VDI.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "Placeholder identifier for the data source.",
@@ -56,7 +56,7 @@ func (d *templatesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 				Optional:    true,
 			},
 			"templates": schema.ListNestedAttribute{
-				Description: "List of templates available to the user.",
+				Description: "List of templates owned by the authenticated user.",
 				Computed:    true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -69,11 +69,11 @@ func (d *templatesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 							Computed:    true,
 						},
 						"category": schema.StringAttribute{
-							Description: "Category ID.",
+							Description: "Category ID of the template owner.",
 							Computed:    true,
 						},
 						"group": schema.StringAttribute{
-							Description: "Group ID.",
+							Description: "Group ID of the template owner.",
 							Computed:    true,
 						},
 						"user_id": schema.StringAttribute{
@@ -81,8 +81,9 @@ func (d *templatesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 							Computed:    true,
 						},
 						"icon": schema.StringAttribute{
-							Description: "Icon name.",
-							Computed:    true,
+							Description:        "Icon name. Always null: the Isard API v4 no longer returns it.",
+							DeprecationMessage: "The Isard API v4 no longer returns the template icon; this attribute is always null and will be removed.",
+							Computed:           true,
 						},
 						"description": schema.StringAttribute{
 							Description: "Template description.",
@@ -97,8 +98,9 @@ func (d *templatesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 							Computed:    true,
 						},
 						"desktop_size": schema.Int64Attribute{
-							Description: "Desktop size in bytes.",
-							Computed:    true,
+							Description:        "Desktop size in bytes. Always null: the Isard API v4 no longer returns it.",
+							DeprecationMessage: "The Isard API v4 no longer returns the template disk size; this attribute is always null and will be removed.",
+							Computed:           true,
 						},
 					},
 				},
@@ -156,11 +158,11 @@ func (d *templatesDataSource) Read(ctx context.Context, req datasource.ReadReque
 			Category:    types.StringValue(template.Category),
 			Group:       types.StringValue(template.Group),
 			UserID:      types.StringValue(template.UserID),
-			Icon:        types.StringValue(template.Icon),
+			Icon:        types.StringNull(),
 			Description: types.StringValue(template.Description),
 			Enabled:     types.BoolValue(template.Enabled),
 			Status:      types.StringValue(template.Status),
-			DesktopSize: types.Int64Value(template.DesktopSize),
+			DesktopSize: types.Int64Null(),
 		}
 	}
 

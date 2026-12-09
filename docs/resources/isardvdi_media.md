@@ -35,16 +35,16 @@ resource "isardvdi_media" "restricted_iso" {
 
 - `name` (String) - Nombre del medio. **Requiere reemplazo** si se cambia. Máximo 50 caracteres.
 - `url` (String) - URL del archivo multimedia. **Debe ser HTTPS**. **Requiere reemplazo** si se cambia.
-- `kind` (String) - Tipo de medio. Valores permitidos: `iso`, `disk`, `floppy`. **Requiere reemplazo** si se cambia.
+- `kind` (String) - Tipo de medio. Valores permitidos: `iso`, `floppy`, `qcow2`. **Requiere reemplazo** si se cambia.
 
 ### Atributos Opcionales
 
-- `description` (String) - Descripción del medio. Máximo 255 caracteres.
-- `allowed` (Block) - Define quién puede usar este medio. Si no se especifica, solo el creador tiene acceso.
-  - `roles` (List of String) - Lista de roles permitidos (ej: "admin", "advanced", "user").
-  - `categories` (List of String) - Lista de IDs de categorías permitidas.
-  - `groups` (List of String) - Lista de IDs de grupos permitidos.
-  - `users` (List of String) - Lista de IDs de usuarios permitidos.
+- `description` (String) - Descripción del medio. Máximo 255 caracteres. **Requiere reemplazo** si se cambia (la API no permite editarla).
+- `allowed` (Object) - Define quién puede usar este medio además del propietario. Si no se especifica, solo el propietario tiene acceso. En cada lista: sin definir = nadie, `[]` = todos, con valores = solo esos.
+  - `roles` (List of String) - Lista de roles permitidos (ej: "admin", "advanced", "user"). **Requiere reemplazo** si se cambia.
+  - `categories` (List of String) - Lista de IDs de categorías permitidas. **Requiere reemplazo** si se cambia.
+  - `groups` (List of String) - Lista de IDs de grupos permitidos. Se puede cambiar sin recrear el medio.
+  - `users` (List of String) - Lista de IDs de usuarios permitidos. Se puede cambiar sin recrear el medio.
 
 ### Atributos de Solo Lectura
 
@@ -60,24 +60,27 @@ resource "isardvdi_media" "restricted_iso" {
 
 ### Comportamiento de Creación
 
-- La creación es **asíncrona**. El proveedor espera 2 segundos después de la solicitud inicial y luego busca el medio creado por nombre.
-- El medio comienza en estado `DownloadStarting` y progresa a través de varios estados de descarga.
+- Se crea con `POST /api/v4/item/media`, que devuelve el ID del medio.
+- Isard descarga el medio en segundo plano (`DownloadStarting`, `Downloading`, `Downloaded`). Terraform **espera a que termine la descarga** (hasta 60 minutos) antes de dar el recurso por creado, porque Isard no deja adjuntar a desktops ni deployments un medio que aún se está descargando.
+- Si la descarga falla, el apply da error y el medio queda marcado para recrearse en el siguiente apply.
+- Isard descarga el medio en el pool de hipervisores `default`.
 
 ### Actualizaciones
 
-- Los campos `name`, `url`, y `kind` **requieren reemplazo** del recurso (destruir y recrear).
-- Actualmente, **no se soportan actualizaciones in-place** del medio. Cualquier cambio en `description` o `allowed` también requerirá reemplazo del recurso.
+- Los grupos y usuarios de `allowed` se cambian sin recrear el medio (`PUT /api/v4/item/media/{id}/update-allowed`).
+- Los campos `name`, `description`, `url`, `kind` y los `roles` y `categories` de `allowed` **requieren reemplazo** del recurso (destruir y recrear): la API v4 no permite modificarlos.
+- Los cambios de nombre, descripción o permisos hechos fuera de Terraform se detectan en el siguiente plan.
 
 ### Eliminación
 
-- La eliminación es inmediata y permanente.
-- Si el medio está siendo usado por VMs activas, la eliminación puede fallar.
+- Se elimina con `DELETE /api/v4/item/media/{id}`. Isard lo quita también de los desktops que lo tengan adjunto.
+- Isard mantiene el medio con estado `deleted`; el proveedor lo considera eliminado.
 
 ## Tipos de Medio
 
 - `iso` - Imagen ISO (típicamente para instalación de sistemas operativos)
-- `disk` - Imagen de disco (discos duros virtuales, drivers)
 - `floppy` - Imagen de disquete (raramente usado)
+- `qcow2` - Imagen de disco (antes `disk`; la API v4 ya no acepta ese valor)
 
 ## Permisos (allowed)
 

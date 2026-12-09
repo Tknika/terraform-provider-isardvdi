@@ -33,8 +33,6 @@ resource "isardvdi_deployment" "group_deployment" {
   visible      = false
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = ["devops-group-uuid"]
     users      = []
   }
@@ -52,8 +50,6 @@ resource "isardvdi_deployment" "performance_deployment" {
   memory     = 16.0
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = ["performance-group-uuid"]
     users      = []
   }
@@ -71,8 +67,6 @@ resource "isardvdi_deployment" "user_deployment" {
   memory = 8.0
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = []
     users = [
       "user-uuid-1",
@@ -81,10 +75,10 @@ resource "isardvdi_deployment" "user_deployment" {
     ]
   }
   
-  user_permissions = ["viewer", "desktop_start", "desktop_stop"]
+  user_permissions = ["recreate"]
 }
 
-# Ejemplo 4: Deployment para una categoría completa
+# Ejemplo 4: Deployment para un grupo completo
 resource "isardvdi_deployment" "category_deployment" {
   name         = "Deployment Estudiantes"
   description  = "Desktops para todos los estudiantes de la institución"
@@ -93,9 +87,7 @@ resource "isardvdi_deployment" "category_deployment" {
   visible      = true
 
   allowed = {
-    roles      = []
-    categories = ["students-category-uuid"]
-    groups     = []
+    groups     = ["students-group-uuid"]
     users      = []
   }
 }
@@ -116,8 +108,6 @@ resource "isardvdi_deployment" "network_deployment" {
   ]
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = ["network-admin-group-uuid"]
     users      = []
   }
@@ -132,8 +122,6 @@ resource "isardvdi_deployment" "multi_group_deployment" {
   visible      = true
 
   allowed = {
-    roles      = []
-    categories = []
     groups = [
       "group-uuid-1",
       "group-uuid-2",
@@ -155,8 +143,6 @@ resource "isardvdi_deployment" "web_viewers_deployment" {
   viewers = ["browser_vnc", "browser_rdp"]
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = ["remote-workers-uuid"]
     users      = []
   }
@@ -177,8 +163,6 @@ resource "isardvdi_deployment" "spice_deployment" {
   viewers = ["file_spice"]
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = ["design-team-uuid"]
     users      = []
   }
@@ -202,8 +186,6 @@ resource "isardvdi_deployment" "full_access_deployment" {
   ]
 
   allowed = {
-    roles      = []
-    categories = []
     groups     = []
     users      = ["admin-user-uuid"]
   }

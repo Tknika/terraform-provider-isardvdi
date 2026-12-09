@@ -40,9 +40,9 @@ data "isardvdi_medias" "windows_isos_ready" {
   status      = "Downloaded"
 }
 
-# Ejemplo 6: Medios de disk (imágenes de disco)
+# Ejemplo 6: Imágenes de disco (qcow2)
 data "isardvdi_medias" "disk_images" {
-  kind = "disk"
+  kind = "qcow2"
 }
 
 # Ejemplo 7: Medios de un usuario específico

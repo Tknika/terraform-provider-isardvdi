@@ -200,25 +200,24 @@ terraform import isardvdi_network_interface.bridge_dev bridge-desarrollo
 
 Al crear una interfaz:
 1. Se valida que el usuario tenga privilegios de administrador
-2. Se crea usando `POST /api/v3/admin/table/add/interfaces`
-3. Se verifica la creación exitosa
+2. Se crea usando `POST /api/v4/admin/item/table/add/interfaces`
 
 ### Read
 
 Al leer una interfaz:
-1. Se obtiene la información desde `GET /api/v3/admin/table/interfaces`
-2. Se busca la interfaz específica por ID
+1. Se obtiene la interfaz con `POST /api/v4/admin/items/table/interfaces` (con el ID)
+2. Si ya no existe (Isard devuelve `{"id": null}`), se elimina del estado
 
 ### Update
 
 Al actualizar una interfaz:
-1. Se envían solo los campos modificados usando `PUT /api/v3/admin/table/update/interfaces`
+1. Se envían solo los campos modificados usando `PUT /api/v4/admin/item/table/update/interfaces`
 2. Se releen los valores actualizados
 
 ### Delete
 
 Al eliminar una interfaz:
-1. Se elimina usando `DELETE /api/v3/admin/table/interfaces/{id}`
+1. Se elimina usando `DELETE /api/v4/admin/item/table/interfaces/{id}`. Si ya no existe, no es un error
 2. Se desasignan las VMs que usen esta interfaz
 
 ## Notas Importantes

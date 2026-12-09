@@ -46,7 +46,7 @@ func (r *networkResource) Metadata(_ context.Context, req resource.MetadataReque
 // Schema defines the schema for the resource.
 func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Gestiona una red virtual de usuario en Isard VDI.",
+		Description: "Gestiona una red virtual de usuario en Isard VDI. Con la API v4 requiere un usuario administrador: las rutas de usuario para redes están desactivadas en Isard y el provider usa la tabla de administración user_networks.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "ID único de la red (generado automáticamente).",
@@ -80,8 +80,11 @@ func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 			"metadata_id": schema.StringAttribute{
-				Description: "ID de metadata generado para OpenFlow (solo lectura).",
+				Description: "ID de metadata generado para OpenFlow (solo lectura). No cambia durante la vida de la red.",
 				Computed:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 		},
 	}
@@ -181,7 +184,7 @@ func (r *networkResource) Read(ctx context.Context, req resource.ReadRequest, re
 	// Get refreshed network value from Isard
 	network, err := r.client.GetNetwork(state.ID.ValueString())
 	if err != nil {
-		if err.Error() == "network not found" {
+		if client.IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -194,7 +197,9 @@ func (r *networkResource) Read(ctx context.Context, req resource.ReadRequest, re
 
 	// Overwrite items with refreshed state
 	state.Name = types.StringValue(network.Name)
-	state.Description = types.StringValue(network.Description)
+	if !state.Description.IsNull() || network.Description != "" {
+		state.Description = types.StringValue(network.Description)
+	}
 	state.Model = types.StringValue(network.Model)
 	state.QoSID = types.StringValue(network.QoSID)
 	state.MetadataID = types.StringValue(network.MetadataID)
@@ -226,7 +231,7 @@ func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest
 	}
 
 	// Preparar los valores a actualizar (solo los que cambiaron)
-	var name, description, qosID *string
+	var name, description, model, qosID *string
 
 	if !plan.Name.Equal(state.Name) {
 		n := plan.Name.ValueString()
@@ -238,7 +243,12 @@ func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest
 		description = &d
 	}
 
-	if !plan.QoSID.Equal(state.QoSID) {
+	if !plan.Model.IsUnknown() && !plan.Model.Equal(state.Model) {
+		m := plan.Model.ValueString()
+		model = &m
+	}
+
+	if !plan.QoSID.IsUnknown() && !plan.QoSID.Equal(state.QoSID) {
 		q := plan.QoSID.ValueString()
 		qosID = &q
 	}
@@ -248,8 +258,9 @@ func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest
 		plan.ID.ValueString(),
 		name,
 		description,
+		model,
 		qosID,
-		nil, // allowed no se actualiza por ahora
+		nil, // allowed no se gestiona desde Terraform
 	)
 	if err != nil {
 		resp.Diagnostics.AddError(
@@ -271,7 +282,9 @@ func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	// Update state with refreshed values
 	plan.Name = types.StringValue(network.Name)
-	plan.Description = types.StringValue(network.Description)
+	if !plan.Description.IsNull() || network.Description != "" {
+		plan.Description = types.StringValue(network.Description)
+	}
 	plan.Model = types.StringValue(network.Model)
 	plan.QoSID = types.StringValue(network.QoSID)
 	plan.MetadataID = types.StringValue(network.MetadataID)

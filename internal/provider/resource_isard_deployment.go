@@ -2,10 +2,12 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -14,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tknika/terraform-provider-isardvdi/internal/client"
 )
@@ -36,88 +39,28 @@ type deploymentResource struct {
 
 // deploymentResourceModel maps the resource schema data.
 type deploymentResourceModel struct {
-	ID                 types.String `tfsdk:"id"`
-	Name               types.String `tfsdk:"name"`
-	Description        types.String `tfsdk:"description"`
-	TemplateID         types.String `tfsdk:"template_id"`
-	DesktopName        types.String `tfsdk:"desktop_name"`
-	Visible            types.Bool   `tfsdk:"visible"`
-	Allowed            types.Object `tfsdk:"allowed"`
-	VCPUs              types.Int64  `tfsdk:"vcpus"`
+	ID                 types.String  `tfsdk:"id"`
+	Name               types.String  `tfsdk:"name"`
+	Description        types.String  `tfsdk:"description"`
+	TemplateID         types.String  `tfsdk:"template_id"`
+	DesktopName        types.String  `tfsdk:"desktop_name"`
+	Visible            types.Bool    `tfsdk:"visible"`
+	Allowed            types.Object  `tfsdk:"allowed"`
+	VCPUs              types.Int64   `tfsdk:"vcpus"`
 	Memory             types.Float64 `tfsdk:"memory"`
-	NetworkInterfaces  types.List   `tfsdk:"network_interfaces"`
-	ISOs               types.List   `tfsdk:"isos"`
-	Floppies           types.List   `tfsdk:"floppies"`
-	UserPermissions    types.List   `tfsdk:"user_permissions"`
-	Viewers            types.List   `tfsdk:"viewers"`
-	ForceStopOnDestroy types.Bool   `tfsdk:"force_stop_on_destroy"`
+	NetworkInterfaces  types.List    `tfsdk:"network_interfaces"`
+	ISOs               types.List    `tfsdk:"isos"`
+	Floppies           types.List    `tfsdk:"floppies"`
+	UserPermissions    types.List    `tfsdk:"user_permissions"`
+	Viewers            types.Set     `tfsdk:"viewers"`
+	ForceStopOnDestroy types.Bool    `tfsdk:"force_stop_on_destroy"`
 }
 
-// completeUpdatePayload completa updateData con los campos que la API de
-// edición exige y que el plan no gestiona, tomándolos de /deployment/info/{id}.
-func (r *deploymentResource) completeUpdatePayload(deploymentID string, updateData map[string]interface{}, userPermissions []string) error {
-	info, err := r.client.GetDeploymentInfo(deploymentID)
-	if err != nil {
-		return err
-	}
-
-	// hardware: el actual (interfaces como lista de IDs) + cambios del plan
-	hardware := map[string]interface{}{}
-	if current, ok := info["hardware"].(map[string]interface{}); ok {
-		for k, v := range current {
-			hardware[k] = v
-		}
-		if ifaces, ok := current["interfaces"].([]interface{}); ok {
-			ids := make([]string, 0, len(ifaces))
-			for _, iface := range ifaces {
-				switch v := iface.(type) {
-				case map[string]interface{}:
-					if id, ok := v["id"].(string); ok {
-						ids = append(ids, id)
-					}
-				case string:
-					ids = append(ids, v)
-				}
-			}
-			hardware["interfaces"] = ids
-		}
-	}
-	if planned, ok := updateData["hardware"].(map[string]interface{}); ok {
-		for k, v := range planned {
-			hardware[k] = v
-		}
-	}
-	if reservables, ok := info["reservables"].(map[string]interface{}); ok {
-		hardware["reservables"] = reservables
-	} else {
-		hardware["reservables"] = map[string]interface{}{"vgpus": nil}
-	}
-	updateData["hardware"] = hardware
-
-	// guest_properties: las actuales, sustituyendo los viewers si el plan los define
-	guestProps := map[string]interface{}{}
-	if current, ok := info["guest_properties"].(map[string]interface{}); ok {
-		for k, v := range current {
-			guestProps[k] = v
-		}
-	}
-	if planned, ok := updateData["guest_properties"].(map[string]interface{}); ok {
-		for k, v := range planned {
-			guestProps[k] = v
-		}
-	}
-	updateData["guest_properties"] = guestProps
-
-	if image, ok := info["image"]; ok && image != nil {
-		updateData["image"] = image
-	}
-
-	if userPermissions == nil {
-		userPermissions = []string{}
-	}
-	updateData["user_permissions"] = userPermissions
-
-	return nil
+var deploymentAllowedAttrTypes = map[string]attr.Type{
+	"roles":      types.ListType{ElemType: types.StringType},
+	"categories": types.ListType{ElemType: types.StringType},
+	"groups":     types.ListType{ElemType: types.StringType},
+	"users":      types.ListType{ElemType: types.StringType},
 }
 
 // Metadata returns the resource type name.
@@ -165,27 +108,35 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			},
 			"allowed": schema.SingleNestedAttribute{
 				Required:            true,
-				MarkdownDescription: "Configuración de usuarios, grupos y categorías permitidos para acceder a este deployment",
+				MarkdownDescription: "Usuarios y grupos para los que se crea un desktop del deployment. Debe haber al menos un grupo o un usuario",
 				Attributes: map[string]schema.Attribute{
 					"roles": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de roles permitidos",
+						MarkdownDescription: "Obsoleto: la API v4 no permite dar acceso a un deployment por rol. Solo se acepta vacío o sin definir.",
+						DeprecationMessage:  "La API v4 de Isard no admite roles en los deployments; usa groups o users.",
+						Validators: []validator.List{
+							listvalidator.SizeAtMost(0),
+						},
 					},
 					"categories": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de IDs de categorías permitidas",
+						MarkdownDescription: "Obsoleto: la API v4 no permite dar acceso a un deployment por categoría. Solo se acepta vacío o sin definir.",
+						DeprecationMessage:  "La API v4 de Isard no admite categorías en los deployments; usa groups o users.",
+						Validators: []validator.List{
+							listvalidator.SizeAtMost(0),
+						},
 					},
 					"groups": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de IDs de grupos permitidos",
+						MarkdownDescription: "Lista de IDs de grupos permitidos. Vacía o sin definir: ningún grupo",
 					},
 					"users": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Lista de IDs de usuarios permitidos",
+						MarkdownDescription: "Lista de IDs de usuarios permitidos. Vacía o sin definir: ningún usuario. El propietario del deployment siempre tiene su desktop, aunque no aparezca aquí",
 					},
 				},
 			},
@@ -202,10 +153,10 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "Memoria RAM en GB para los desktops (por defecto: 2.0 GB)",
 			},
 			"network_interfaces": schema.ListAttribute{
-				ElementType:         types.StringType,
-				Optional:            true,
-				Computed:            true,
-				Default:             listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{
+				ElementType: types.StringType,
+				Optional:    true,
+				Computed:    true,
+				Default: listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{
 					types.StringValue("default"),
 					types.StringValue("wireguard"),
 				})),
@@ -224,12 +175,12 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"user_permissions": schema.ListAttribute{
 				ElementType:         types.StringType,
 				Optional:            true,
-				MarkdownDescription: "Lista de permisos de usuario para el deployment",
+				MarkdownDescription: "Permisos de los usuarios sobre sus desktops del deployment. La API v4 solo admite `recreate`",
 			},
-			"viewers": schema.ListAttribute{
+			"viewers": schema.SetAttribute{
 				ElementType:         types.StringType,
 				Optional:            true,
-				MarkdownDescription: "Lista de viewers habilitados (ej: ['browser_vnc', 'file_spice', 'file_rdpgw', 'browser_rdp']). Si no se especifica, se usan los del template.",
+				MarkdownDescription: "Conjunto de viewers habilitados (ej: ['browser_vnc', 'file_spice', 'file_rdpgw', 'browser_rdp']). Si no se especifica, se usan los del template. El orden no importa.",
 			},
 			"force_stop_on_destroy": schema.BoolAttribute{
 				Optional:            true,
@@ -264,167 +215,41 @@ func (r *deploymentResource) Configure(_ context.Context, req resource.Configure
 // Create creates a new resource.
 func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan deploymentResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Extraer el objeto allowed
-	allowedAttrs := plan.Allowed.Attributes()
-
-	// Construir el mapa allowed para la API
-	// La API espera false para campos no utilizados, no omitirlos
-	allowed := make(map[string]interface{})
-	
-	if rolesAttr, ok := allowedAttrs["roles"]; ok {
-		if roles, ok := rolesAttr.(types.List); ok && !roles.IsNull() {
-			var rolesList []string
-			diags := roles.ElementsAs(ctx, &rolesList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				if len(rolesList) > 0 {
-					allowed["roles"] = rolesList
-				} else {
-					allowed["roles"] = false
-				}
-			}
-		}
+	groups, users := deploymentAllowedToAPI(ctx, plan.Allowed, &resp.Diagnostics)
+	spec := client.DeploymentSpec{
+		Name:            plan.Name.ValueString(),
+		Description:     plan.Description.ValueString(),
+		TemplateID:      plan.TemplateID.ValueString(),
+		DesktopName:     plan.DesktopName.ValueString(),
+		Visible:         plan.Visible.ValueBool(),
+		Groups:          groups,
+		Users:           users,
+		UserPermissions: stringList(ctx, plan.UserPermissions, &resp.Diagnostics),
+		Desktop: client.DesktopSpec{
+			Interfaces: stringList(ctx, plan.NetworkInterfaces, &resp.Diagnostics),
+			ISOs:       stringList(ctx, plan.ISOs, &resp.Diagnostics),
+			Floppies:   stringList(ctx, plan.Floppies, &resp.Diagnostics),
+			Viewers:    stringSet(ctx, plan.Viewers, &resp.Diagnostics),
+		},
 	}
-	
-	if categoriesAttr, ok := allowedAttrs["categories"]; ok {
-		if categories, ok := categoriesAttr.(types.List); ok && !categories.IsNull() {
-			var categoriesList []string
-			diags := categories.ElementsAs(ctx, &categoriesList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				if len(categoriesList) > 0 {
-					allowed["categories"] = categoriesList
-				} else {
-					allowed["categories"] = false
-				}
-			}
-		}
-	}
-	
-	if groupsAttr, ok := allowedAttrs["groups"]; ok {
-		if groups, ok := groupsAttr.(types.List); ok && !groups.IsNull() {
-			var groupsList []string
-			diags := groups.ElementsAs(ctx, &groupsList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				if len(groupsList) > 0 {
-					allowed["groups"] = groupsList
-				} else {
-					allowed["groups"] = false
-				}
-			}
-		}
-	}
-	
-	if usersAttr, ok := allowedAttrs["users"]; ok {
-		if users, ok := usersAttr.(types.List); ok && !users.IsNull() {
-			var usersList []string
-			diags := users.ElementsAs(ctx, &usersList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				if len(usersList) > 0 {
-					allowed["users"] = usersList
-				} else {
-					allowed["users"] = false
-				}
-			}
-		}
-	}
-
-	// Preparar hardware personalizado si se especifica
-	var vcpus *int64
-	var memory *float64
-	var interfaces []string
-	var isos []string
-	var floppies []string
-	var userPermissions []string
-	var viewers []string
-	
 	if !plan.VCPUs.IsNull() && !plan.VCPUs.IsUnknown() {
 		v := plan.VCPUs.ValueInt64()
-		vcpus = &v
+		spec.Desktop.VCPUs = &v
 	}
-	
 	if !plan.Memory.IsNull() && !plan.Memory.IsUnknown() {
 		m := plan.Memory.ValueFloat64()
-		memory = &m
+		spec.Desktop.Memory = &m
 	}
-	
-	if !plan.NetworkInterfaces.IsNull() && !plan.NetworkInterfaces.IsUnknown() {
-		diags := plan.NetworkInterfaces.ElementsAs(ctx, &interfaces, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	
-	if !plan.ISOs.IsNull() && !plan.ISOs.IsUnknown() {
-		diags := plan.ISOs.ElementsAs(ctx, &isos, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	
-	if !plan.Floppies.IsNull() && !plan.Floppies.IsUnknown() {
-		diags := plan.Floppies.ElementsAs(ctx, &floppies, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	
-	if !plan.UserPermissions.IsNull() && !plan.UserPermissions.IsUnknown() {
-		diags := plan.UserPermissions.ElementsAs(ctx, &userPermissions, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	
-	if !plan.Viewers.IsNull() && !plan.Viewers.IsUnknown() {
-		diags := plan.Viewers.ElementsAs(ctx, &viewers, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
-	// Construir guest_properties si se especifican viewers
-	var guestProperties map[string]interface{}
-	if len(viewers) > 0 {
-		viewersMap := make(map[string]interface{})
-		for _, viewer := range viewers {
-			viewersMap[viewer] = map[string]interface{}{"options": nil}
-		}
-		guestProperties = map[string]interface{}{
-			"viewers": viewersMap,
-		}
-	}
-
-	// Crear el deployment usando la API
-	deploymentID, err := r.client.CreateDeployment(
-		plan.Name.ValueString(),
-		plan.Description.ValueString(),
-		plan.TemplateID.ValueString(),
-		plan.DesktopName.ValueString(),
-		plan.Visible.ValueBool(),
-		allowed,
-		vcpus,
-		memory,
-		interfaces,
-		guestProperties,
-		nil, // image
-		userPermissions,
-		isos,
-		floppies,
-	)
+	deploymentID, err := r.client.CreateDeployment(spec)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error creando el deployment",
@@ -432,316 +257,308 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 		)
 		return
 	}
-
-	// Actualizar el plan con el ID devuelto por la API
 	plan.ID = types.StringValue(deploymentID)
 
-	// Obtener los valores finales del deployment creado
-	deployment, err := r.client.GetDeployment(deploymentID)
-	if err == nil {
-		if deployment.Description != "" {
-			plan.Description = types.StringValue(deployment.Description)
-		}
-		plan.Visible = types.BoolValue(deployment.Visible)
-	}
-	// description es Optional+Computed: si no se especificó y la API no la
-	// devuelve, no puede quedar unknown tras el apply
-	if plan.Description.IsUnknown() {
-		plan.Description = types.StringValue("")
-	}
+	// Guardar el id ya, para que si falla la lectura el deployment no quede
+	// huérfano fuera del estado de Terraform.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), plan.ID)...)
 
-	// Los valores de hardware (vcpus, memory, network_interfaces) ya están en el plan
-	// por los defaults del schema o por los valores especificados por el usuario
-	// No necesitamos leerlos de la API en Create ya que los enviamos nosotros
-
-	// Escribir el estado
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	if found := r.readInto(ctx, &plan, &resp.Diagnostics); !found && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddError("Error leyendo el deployment creado", fmt.Sprintf("El deployment %s no aparece tras crearlo", deploymentID))
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 // Read refreshes the Terraform state with the latest data.
 func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state deploymentResourceModel
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Obtener el deployment de la API
-	deployment, err := r.client.GetDeployment(state.ID.ValueString())
-	if err != nil {
-		// Si el deployment no existe (404), eliminarlo del estado
-		if err.Error() == "deployment not found" {
-			resp.State.RemoveResource(ctx)
-			return
-		}
-		resp.Diagnostics.AddError(
-			"Error leyendo el deployment",
-			fmt.Sprintf("No se pudo leer el deployment (ID: %s): %s", state.ID.ValueString(), err.Error()),
-		)
+	found := r.readInto(ctx, &state, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-
-	// Actualizar el estado con los valores de la API
-	state.Name = types.StringValue(deployment.Name)
-	state.Description = types.StringValue(deployment.Description)
-	state.DesktopName = types.StringValue(deployment.DesktopName)
-	// GET /deployment/{id} devuelve el NOMBRE del template en "template";
-	// el ID solo viene en /deployment/info/{id}. Si no se puede obtener,
-	// se conserva el valor del estado para no forzar un reemplazo.
-	if info, err := r.client.GetDeploymentInfo(state.ID.ValueString()); err == nil {
-		if tplID, ok := info["template"].(string); ok && tplID != "" {
-			state.TemplateID = types.StringValue(tplID)
-		}
+	if !found {
+		resp.State.RemoveResource(ctx)
+		return
 	}
-	state.Visible = types.BoolValue(deployment.Visible)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
 
-	// Actualizar allowed
-	if deployment.Allowed != nil {
-		allowedBytes, err := json.Marshal(deployment.Allowed)
+// readInto actualiza m con lo que hay en Isard. Devuelve false si el
+// deployment ya no existe.
+func (r *deploymentResource) readInto(ctx context.Context, m *deploymentResourceModel, diags *diag.Diagnostics) bool {
+	id := m.ID.ValueString()
+	deployment, err := r.client.GetDeployment(id)
+	if err != nil {
+		if client.IsNotFound(err) {
+			return false
+		}
+		diags.AddError("Error leyendo el deployment", fmt.Sprintf("No se pudo leer el deployment (ID: %s): %s", id, err.Error()))
+		return true
+	}
+
+	m.Name = types.StringValue(deployment.Name)
+	m.Description = types.StringValue(deployment.Description)
+	m.Visible = types.BoolValue(deployment.Visible)
+	if deployment.DesktopName != "" {
+		m.DesktopName = types.StringValue(deployment.DesktopName)
+	}
+	if deployment.TemplateID != "" {
+		m.TemplateID = types.StringValue(deployment.TemplateID)
+	}
+	if deployment.DesktopTypes > 1 {
+		diags.AddWarning(
+			"Deployment con varios tipos de desktop",
+			fmt.Sprintf("El deployment %s tiene %d tipos de desktop; el provider solo gestiona el primero.", id, deployment.DesktopTypes),
+		)
+	}
+
+	groups, users, err := r.client.GetDeploymentAllowed(id)
+	if err != nil {
+		diags.AddError("Error leyendo el deployment", fmt.Sprintf("No se pudieron leer los usuarios del deployment (ID: %s): %s", id, err.Error()))
+		return true
+	}
+	owner := ""
+	if claims, err := r.client.Claims(); err == nil {
+		owner = claims.UserID
+	}
+	m.Allowed = deploymentAllowedFromAPI(ctx, m.Allowed, groups, users, owner, diags)
+
+	// El hardware se lee de un desktop del deployment (todos comparten la
+	// misma configuración). Los endpoints de información del deployment de
+	// Isard 4.0.0-alpha1 fallan con 500.
+	if len(deployment.Desktops) > 0 {
+		desktop, err := r.client.GetDesktop(deployment.Desktops[0].DesktopID)
+		if err != nil && !client.IsNotFound(err) {
+			diags.AddError("Error leyendo el deployment", fmt.Sprintf("No se pudo leer el hardware de los desktops del deployment (ID: %s): %s", id, err.Error()))
+			return true
+		}
 		if err == nil {
-			var allowedMap map[string]interface{}
-			if err := json.Unmarshal(allowedBytes, &allowedMap); err == nil {
-				// Construir el objeto allowed para terraform
-				allowedAttrs := make(map[string]attr.Value)
-				
-				// La API usa false para "sin restricción": en ese caso se conserva
-				// lo que hubiera en el estado ([] o null) para evitar diffs espurios.
-				var prevAllowed map[string]attr.Value
-				if !state.Allowed.IsNull() && !state.Allowed.IsUnknown() {
-					prevAllowed = state.Allowed.Attributes()
-				}
-				for _, key := range []string{"roles", "categories", "groups", "users"} {
-					var values []string
-					if items, ok := allowedMap[key].([]interface{}); ok {
-						for _, item := range items {
-							values = append(values, fmt.Sprintf("%v", item))
-						}
-					}
-					prev, hasPrev := prevAllowed[key].(types.List)
-
-					// Isard añade siempre al propietario del deployment a allowed.users,
-					// aunque no se pida. Se descarta salvo que ya estuviera en el estado.
-					if key == "users" && deployment.User != "" && !listContains(prev, deployment.User) {
-						values = removeString(values, deployment.User)
-					}
-
-					if len(values) > 0 {
-						list := make([]attr.Value, len(values))
-						for i, v := range values {
-							list[i] = types.StringValue(v)
-						}
-						allowedAttrs[key] = types.ListValueMust(types.StringType, list)
-					} else if hasPrev && !prev.IsNull() && len(prev.Elements()) == 0 {
-						allowedAttrs[key] = prev
-					} else {
-						allowedAttrs[key] = types.ListNull(types.StringType)
-					}
-				}
-
-				allowedType := types.ObjectType{
-					AttrTypes: map[string]attr.Type{
-						"roles":      types.ListType{ElemType: types.StringType},
-						"categories": types.ListType{ElemType: types.StringType},
-						"groups":     types.ListType{ElemType: types.StringType},
-						"users":      types.ListType{ElemType: types.StringType},
-					},
-				}
-				state.Allowed = types.ObjectValueMust(allowedType.AttrTypes, allowedAttrs)
-			}
+			m.VCPUs = types.Int64Value(desktop.VCPUs)
+			m.Memory = types.Float64Value(desktop.Memory)
+			m.NetworkInterfaces = listFromAPI(ctx, m.NetworkInterfaces, desktop.Interfaces, diags)
+			m.ISOs = listFromAPI(ctx, m.ISOs, desktop.ISOs, diags)
+			m.Floppies = listFromAPI(ctx, m.Floppies, desktop.Floppies, diags)
+			m.Viewers = setFromAPI(ctx, m.Viewers, desktop.Viewers, diags)
 		}
 	}
-
-	// Nota: La API devuelve null para hardware en deployments
-	// Los valores de vcpus, memory y network_interfaces se mantienen del state
-	// ya que son los que se enviaron en la creación
-
-	diags = resp.State.Set(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	return true
 }
 
 // Update updates the resource and sets the updated Terraform state on success.
 func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan deploymentResourceModel
-	diags := req.Plan.Get(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
+	var plan, state deploymentResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := state.ID.ValueString()
+
+	// Edición parcial: solo lo que cambia. Una lista que pasa a null no se
+	// envía y Isard mantiene la configuración actual.
+	payload := map[string]interface{}{}
+	if !plan.Name.Equal(state.Name) {
+		payload["name"] = plan.Name.ValueString()
+	}
+	if !plan.Description.IsUnknown() && !plan.Description.Equal(state.Description) {
+		payload["description"] = plan.Description.ValueString()
+	}
+	if !plan.Visible.Equal(state.Visible) {
+		payload["visible"] = plan.Visible.ValueBool()
+	}
+	if !plan.DesktopName.Equal(state.DesktopName) {
+		payload["desktop_name"] = plan.DesktopName.ValueString()
+	}
+	if !plan.UserPermissions.Equal(state.UserPermissions) {
+		perms := stringList(ctx, plan.UserPermissions, &resp.Diagnostics)
+		if perms == nil {
+			perms = []string{}
+		}
+		payload["user_permissions"] = perms
+	}
+
+	var desktop client.DesktopSpec
+	if !plan.VCPUs.IsUnknown() && !plan.VCPUs.Equal(state.VCPUs) {
+		v := plan.VCPUs.ValueInt64()
+		desktop.VCPUs = &v
+	}
+	if !plan.Memory.IsUnknown() && !plan.Memory.Equal(state.Memory) {
+		v := plan.Memory.ValueFloat64()
+		desktop.Memory = &v
+	}
+	if !plan.NetworkInterfaces.IsNull() && !plan.NetworkInterfaces.Equal(state.NetworkInterfaces) {
+		desktop.Interfaces = stringList(ctx, plan.NetworkInterfaces, &resp.Diagnostics)
+	}
+	if !plan.ISOs.IsNull() && !plan.ISOs.Equal(state.ISOs) {
+		desktop.ISOs = stringList(ctx, plan.ISOs, &resp.Diagnostics)
+	}
+	if !plan.Floppies.IsNull() && !plan.Floppies.Equal(state.Floppies) {
+		desktop.Floppies = stringList(ctx, plan.Floppies, &resp.Diagnostics)
+	}
+	if !plan.Viewers.IsNull() && !plan.Viewers.Equal(state.Viewers) {
+		desktop.Viewers = stringSet(ctx, plan.Viewers, &resp.Diagnostics)
+	}
+	desktopPayload := desktop.Payload()
+	for _, k := range []string{"hardware", "guest_properties"} {
+		if v, ok := desktopPayload[k]; ok {
+			payload[k] = v
+		}
+	}
+
+	groups, users := deploymentAllowedToAPI(ctx, plan.Allowed, &resp.Diagnostics)
+	allowedChanged := !plan.Allowed.Equal(state.Allowed)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Construir los datos de actualización
-	updateData := make(map[string]interface{})
-	updateData["name"] = plan.Name.ValueString()
-	updateData["description"] = plan.Description.ValueString()
-	updateData["desktop_name"] = plan.DesktopName.ValueString()
-
-	// Extraer el objeto allowed
-	allowedAttrs := plan.Allowed.Attributes()
-
-	// Construir el mapa allowed para la API
-	allowed := make(map[string]interface{})
-	
-	if rolesAttr, ok := allowedAttrs["roles"]; ok {
-		if roles, ok := rolesAttr.(types.List); ok && !roles.IsNull() {
-			var rolesList []string
-			diags := roles.ElementsAs(ctx, &rolesList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() && len(rolesList) > 0 {
-				allowed["roles"] = rolesList
-			}
+	if len(payload) > 0 {
+		if err := r.client.EditDeployment(id, payload); err != nil {
+			resp.Diagnostics.AddError(
+				"Error actualizando el deployment",
+				fmt.Sprintf("No se pudo actualizar el deployment (ID: %s): %s", id, err.Error()),
+			)
+			return
 		}
 	}
-	
-	if categoriesAttr, ok := allowedAttrs["categories"]; ok {
-		if categories, ok := categoriesAttr.(types.List); ok && !categories.IsNull() {
-			var categoriesList []string
-			diags := categories.ElementsAs(ctx, &categoriesList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() && len(categoriesList) > 0 {
-				allowed["categories"] = categoriesList
-			}
-		}
-	}
-	
-	if groupsAttr, ok := allowedAttrs["groups"]; ok {
-		if groups, ok := groupsAttr.(types.List); ok && !groups.IsNull() {
-			var groupsList []string
-			diags := groups.ElementsAs(ctx, &groupsList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() && len(groupsList) > 0 {
-				allowed["groups"] = groupsList
-			}
-		}
-	}
-	
-	if usersAttr, ok := allowedAttrs["users"]; ok {
-		if users, ok := usersAttr.(types.List); ok && !users.IsNull() {
-			var usersList []string
-			diags := users.ElementsAs(ctx, &usersList, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() && len(usersList) > 0 {
-				allowed["users"] = usersList
-			}
+	if allowedChanged {
+		if err := r.client.EditDeploymentUsers(id, groups, users); err != nil {
+			resp.Diagnostics.AddError(
+				"Error actualizando el deployment",
+				fmt.Sprintf("No se pudieron cambiar los usuarios del deployment (ID: %s): %s", id, err.Error()),
+			)
+			return
 		}
 	}
 
-	updateData["allowed"] = allowed
-
-	// Actualizar guest_properties si se especifican viewers
-	if !plan.Viewers.IsNull() && !plan.Viewers.IsUnknown() {
-		var viewers []string
-		diags := plan.Viewers.ElementsAs(ctx, &viewers, false)
-		resp.Diagnostics.Append(diags...)
-		if !resp.Diagnostics.HasError() && len(viewers) > 0 {
-			viewersMap := make(map[string]interface{})
-			for _, viewer := range viewers {
-				viewersMap[viewer] = map[string]interface{}{"options": nil}
-			}
-			updateData["guest_properties"] = map[string]interface{}{
-				"viewers": viewersMap,
-			}
-		}
-	}
-
-	// Actualizar hardware si se especifica
-	if !plan.VCPUs.IsNull() || !plan.Memory.IsNull() || !plan.NetworkInterfaces.IsNull() {
-		hardware := make(map[string]interface{})
-		
-		if !plan.VCPUs.IsNull() && !plan.VCPUs.IsUnknown() {
-			hardware["vcpus"] = plan.VCPUs.ValueInt64()
-		}
-		
-		if !plan.Memory.IsNull() && !plan.Memory.IsUnknown() {
-			hardware["memory"] = plan.Memory.ValueFloat64()
-		}
-		
-		if !plan.NetworkInterfaces.IsNull() && !plan.NetworkInterfaces.IsUnknown() {
-			var interfaces []string
-			diags := plan.NetworkInterfaces.ElementsAs(ctx, &interfaces, false)
-			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() && len(interfaces) > 0 {
-				// La API de edición espera una lista de IDs (strings), igual que en la creación
-				hardware["interfaces"] = interfaces
-			}
-		}
-		
-		updateData["hardware"] = hardware
-	}
-
-	// El endpoint de edición de Isard exige el deployment completo
-	// (hardware.reservables, guest_properties, image, user_permissions...):
-	// partir de la configuración actual y superponer los cambios del plan.
-	var userPermissions []string
-	if !plan.UserPermissions.IsNull() && !plan.UserPermissions.IsUnknown() {
-		resp.Diagnostics.Append(plan.UserPermissions.ElementsAs(ctx, &userPermissions, false)...)
+	plan.ID = state.ID
+	if found := r.readInto(ctx, &plan, &resp.Diagnostics); !found && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddError("Error leyendo el deployment", fmt.Sprintf("El deployment %s ya no existe", id))
 	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.completeUpdatePayload(plan.ID.ValueString(), updateData, userPermissions); err != nil {
-		resp.Diagnostics.AddError(
-			"Error actualizando el deployment",
-			fmt.Sprintf("No se pudo leer la configuración actual del deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
-		)
-		return
-	}
-
-	// Actualizar el deployment usando la API
-	err := r.client.UpdateDeployment(plan.ID.ValueString(), updateData)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error actualizando el deployment",
-			fmt.Sprintf("No se pudo actualizar el deployment (ID: %s): %s", plan.ID.ValueString(), err.Error()),
-		)
-		return
-	}
-
-	// Escribir el estado
-	diags = resp.State.Set(ctx, plan)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 // Delete deletes the resource and removes the Terraform state on success.
 func (r *deploymentResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state deploymentResourceModel
-	diags := req.State.Get(ctx, &state)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	id := state.ID.ValueString()
 
-	// Si force_stop_on_destroy es true, detener todas las VMs del deployment primero
-	if !state.ForceStopOnDestroy.IsNull() && state.ForceStopOnDestroy.ValueBool() {
-		err := r.client.StopDeployment(state.ID.ValueString())
-		if err != nil {
+	if state.ForceStopOnDestroy.ValueBool() {
+		if err := r.client.StopDeployment(id, true); err != nil {
 			resp.Diagnostics.AddWarning(
 				"Advertencia al detener desktops del deployment",
-				fmt.Sprintf("No se pudieron detener todos los desktops del deployment (ID: %s): %s. Se procederá con la eliminación.", state.ID.ValueString(), err.Error()),
+				fmt.Sprintf("No se pudieron detener los desktops del deployment (ID: %s): %s. Se procederá con la eliminación.", id, err.Error()),
 			)
-		} else {
-			// Esperar a que las VMs se detengan completamente (máximo 120 segundos)
-			err = r.client.WaitForDeploymentStopped(state.ID.ValueString(), 120)
-			if err != nil {
-				resp.Diagnostics.AddWarning(
-					"Advertencia al esperar el stop de desktops",
-					fmt.Sprintf("Timeout o error esperando a que se detengan las VMs del deployment (ID: %s): %s. Se procederá con la eliminación.", state.ID.ValueString(), err.Error()),
-				)
-			}
+		} else if err := r.client.WaitForDeploymentStopped(id, 120); err != nil {
+			resp.Diagnostics.AddWarning(
+				"Advertencia al esperar el stop de desktops",
+				fmt.Sprintf("Las VMs del deployment (ID: %s) no se detuvieron a tiempo: %s. Se procederá con la eliminación.", id, err.Error()),
+			)
 		}
 	}
 
-	// Eliminar el deployment usando la API (permanent=true)
-	err := r.client.DeleteDeployment(state.ID.ValueString(), true)
-	if err != nil {
+	// Si Isard lo rechaza por tener desktops arrancados, el cliente los
+	// detiene y reintenta.
+	if err := r.client.DeleteDeployment(id, true); err != nil {
 		resp.Diagnostics.AddError(
 			"Error eliminando el deployment",
-			fmt.Sprintf("No se pudo eliminar el deployment (ID: %s): %s", state.ID.ValueString(), err.Error()),
+			fmt.Sprintf("No se pudo eliminar el deployment (ID: %s): %s", id, err.Error()),
 		)
+	}
+}
+
+// deploymentAllowedToAPI convierte allowed a los grupos y usuarios de Isard:
+// lista vacía o sin definir = false (ninguno). La API v4 no admite roles ni
+// categorías en deployments: si tienen valores se devuelve un error.
+func deploymentAllowedToAPI(ctx context.Context, obj types.Object, diags *diag.Diagnostics) (groups, users interface{}) {
+	groups, users = false, false
+	if obj.IsNull() || obj.IsUnknown() {
 		return
 	}
+	attrs := obj.Attributes()
+	for _, k := range []string{"roles", "categories"} {
+		if vals := stringList(ctx, listAttr(attrs, k), diags); len(vals) > 0 {
+			diags.AddAttributeError(
+				path.Root("allowed").AtName(k),
+				"Atributo no soportado por la API v4",
+				fmt.Sprintf("La API v4 de Isard no permite dar acceso a un deployment por %s. Usa groups o users.", k),
+			)
+		}
+	}
+	if vals := stringList(ctx, listAttr(attrs, "groups"), diags); len(vals) > 0 {
+		groups = vals
+	}
+	if vals := stringList(ctx, listAttr(attrs, "users"), diags); len(vals) > 0 {
+		users = vals
+	}
+	return
+}
 
-	// El estado se elimina automáticamente si la función termina sin errores
+func listAttr(attrs map[string]attr.Value, key string) types.List {
+	if l, ok := attrs[key].(types.List); ok {
+		return l
+	}
+	return types.ListNull(types.StringType)
+}
+
+// deploymentAllowedFromAPI construye allowed a partir de Isard. false se
+// representa como [] o null según lo que hubiera en el estado, para no crear
+// diferencias espurias. Isard añade siempre al propietario a users: se
+// descarta salvo que ya estuviera en el estado. roles y categories no existen
+// en la v4 y se conservan del estado.
+func deploymentAllowedFromAPI(ctx context.Context, current types.Object, groups, users interface{}, owner string, diags *diag.Diagnostics) types.Object {
+	var prev map[string]attr.Value
+	if !current.IsNull() && !current.IsUnknown() {
+		prev = current.Attributes()
+	}
+
+	toList := func(key string, api interface{}) attr.Value {
+		prevList := listAttr(prev, key)
+		var vals []string
+		if items, ok := api.([]interface{}); ok {
+			for _, it := range items {
+				if s, ok := it.(string); ok {
+					vals = append(vals, s)
+				}
+			}
+		}
+		if key == "users" && owner != "" && !listContains(prevList, owner) {
+			vals = removeString(vals, owner)
+		}
+		if len(vals) == 0 {
+			if !prevList.IsNull() && len(prevList.Elements()) == 0 {
+				return prevList
+			}
+			return types.ListNull(types.StringType)
+		}
+		l, d := types.ListValueFrom(ctx, types.StringType, vals)
+		diags.Append(d...)
+		return l
+	}
+
+	attrs := map[string]attr.Value{
+		"roles":      listAttr(prev, "roles"),
+		"categories": listAttr(prev, "categories"),
+		"groups":     toList("groups", groups),
+		"users":      toList("users", users),
+	}
+	obj, d := types.ObjectValue(deploymentAllowedAttrTypes, attrs)
+	diags.Append(d...)
+	return obj
 }
 
 // listContains indica si una lista de strings de Terraform contiene value.
