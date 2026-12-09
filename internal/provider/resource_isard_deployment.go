@@ -319,18 +319,40 @@ func (r *deploymentResource) ValidateConfig(ctx context.Context, req resource.Va
 	}
 	var ids []types.String
 	resp.Diagnostics.Append(interfaces.ElementsAs(ctx, &ids, false)...)
+	current := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if id.IsUnknown() || id.ValueString() == wireguardInterfaceID {
 			return
 		}
+		current = append(current, id.ValueString())
 	}
 
 	resp.Diagnostics.AddAttributeError(
 		path.Root("network_interfaces"),
 		"wait_for_ip requiere la interfaz wireguard",
-		fmt.Sprintf("Isard solo conoce la IP de un desktop a través de la red de wireguard (interfaz %q). "+
-			"Añádela a network_interfaces o desactiva wait_for_ip.", wireguardInterfaceID),
+		wireguardRequiredDetail(current),
 	)
+}
+
+// wireguardRequiredDetail explica por qué hace falta la interfaz wireguard y
+// muestra la línea de configuración corregida.
+func wireguardRequiredDetail(current []string) string {
+	return fmt.Sprintf(
+		"Con wait_for_ip = true, Isard solo puede conocer la IP de los desktops a través de la red de wireguard, "+
+			"y network_interfaces no la incluye.\n\n"+
+			"Añádela:\n\n  network_interfaces = %s\n\n"+
+			"o quita wait_for_ip si no necesitas la IP.",
+		hclStringList(append(current, wireguardInterfaceID)),
+	)
+}
+
+// hclStringList formatea una lista de strings como en HCL: ["a", "b"].
+func hclStringList(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = fmt.Sprintf("%q", v)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 func (r *deploymentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
