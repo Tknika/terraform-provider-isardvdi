@@ -47,7 +47,7 @@ data "isardvdi_medias" "user_medias" {
 Todos los argumentos son opcionales y actúan como filtros:
 
 - `name_filter` (String) - Filtra medios por nombre (búsqueda insensible a mayúsculas, coincidencia parcial).
-- `kind` (String) - Filtra por tipo de medio. Valores: `iso`, `disk`, `floppy`.
+- `kind` (String) - Filtra por tipo de medio. Valores: `iso`, `floppy`, `qcow2`.
 - `status` (String) - Filtra por estado del medio. Valores comunes:
   - `DownloadStarting` - Iniciando descarga
   - `Downloading` - Descargando
@@ -65,13 +65,13 @@ Todos los argumentos son opcionales y actúan como filtros:
   - `name` (String) - Nombre del medio.
   - `description` (String) - Descripción del medio.
   - `url` (String) - URL de descarga del medio.
-  - `kind` (String) - Tipo de medio (iso, disk, floppy).
+  - `kind` (String) - Tipo de medio (iso, floppy, qcow2).
   - `status` (String) - Estado del medio.
   - `user` (String) - ID del usuario propietario.
   - `category` (String) - ID de la categoría.
   - `group` (String) - ID del grupo.
   - `icon` (String) - Icono del medio.
-  - `path` (String) - Ruta del archivo en el servidor.
+  - `path` (String) - **Obsoleto, siempre null.** La API v4 ya no devuelve la ruta del archivo.
 
 ## Uso con Outputs
 
@@ -134,7 +134,7 @@ data "isardvdi_medias" "filtered" {
 ## Tipos de Medio (kind)
 
 - **iso** - Imágenes ISO (sistemas operativos, drivers, herramientas)
-- **disk** - Imágenes de disco (qcow2, raw, vmdk)
+- **qcow2** - Imágenes de disco (antes `disk`)
 - **floppy** - Imágenes de disquete (raramente usado)
 
 ## Estados Comunes (status)

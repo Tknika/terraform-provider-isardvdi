@@ -1,29 +1,33 @@
 # Terraform Provider para Isard VDI
 
-Provider de Terraform para gestionar recursos en Isard VDI a través de su API v3.
+Provider de Terraform para gestionar recursos en Isard VDI a través de su API v4 (Isard 4.0 o posterior).
+
+> Desde la versión 0.3.0 el provider usa la API v4. Para servidores Isard con API v3 usa la versión 0.2.x. Ver [CHANGELOG.md](CHANGELOG.md) para los cambios incompatibles.
 
 ## Características
 
 ### Recursos
 
-- ✅ **isardvdi_vm** - Creación, lectura y eliminación de desktops persistentes con soporte para:
+- ✅ **isardvdi_vm** - Creación, lectura, modificación y eliminación de desktops persistentes con soporte para:
   - Hardware personalizado (vCPUs, memoria)
   - Interfaces de red personalizadas
   - Viewers personalizados (VNC, SPICE, RDP)
   - Medios ISO y floppy adjuntos
-  - Parada forzada optimizada antes de destruir (force_stop_on_destroy con 10s timeout)
+  - Modificación sin recrear (con el desktop parado)
+  - Parada forzada opcional antes de destruir (force_stop_on_destroy)
 - ✅ **isardvdi_deployment** - Gestión de deployments para crear múltiples desktops para usuarios/grupos con:
   - Hardware personalizado
   - Medios ISO y floppy adjuntos
-  - Manejo automático de error 428 (VMs en ejecución) con retry inteligente
+  - Acceso por usuarios y grupos
+  - Manejo automático de error 428 (VMs en ejecución): parada y reintento
 - ✅ **isardvdi_media** - Gestión de medios (ISOs y floppies) para adjuntar a VMs
-- ✅ **isardvdi_network** - Gestión de redes virtuales de usuario
+- ✅ **isardvdi_network** - Gestión de redes virtuales de usuario (requiere admin)
 - ✅ **isardvdi_network_interface** - Gestión de interfaces de red del sistema (requiere admin)
 - ✅ **isardvdi_qos_net** - Gestión de perfiles QoS de red (requiere admin)
 
 ### Data Sources
 
-- ✅ **isardvdi_templates** - Listado de templates disponibles con filtrado por nombre
+- ✅ **isardvdi_templates** - Listado de los templates propios del usuario con filtrado por nombre
 - ✅ **isardvdi_network_interfaces** - Consulta de interfaces de red del sistema con filtros avanzados
 - ✅ **isardvdi_groups** - Consulta de grupos del sistema con filtrado por nombre y categoría
 - ✅ **isardvdi_users** - Consulta de usuarios del sistema con múltiples filtros (nombre, username, email, categoría, grupo, rol)
@@ -39,7 +43,7 @@ Provider de Terraform para gestionar recursos en Isard VDI a través de su API v
 
 - [Terraform](https://www.terraform.io/downloads.html) >= 1.0
 - [Go](https://golang.org/doc/install) >= 1.24 (para desarrollo)
-- Instancia de Isard VDI con API v3 activa
+- Instancia de Isard VDI 4.0 o posterior (API v4)
 
 ## Instalación
 

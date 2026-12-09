@@ -106,25 +106,24 @@ terraform import isardvdi_qos_net.standard standard-qos
 
 Al crear un perfil QoS:
 1. Se valida que el usuario tenga privilegios de administrador
-2. Se crea usando `POST /api/v3/admin/table/add/qos_net`
-3. Se verifica la creación exitosa
+2. El proveedor genera el ID (UUID) y crea el perfil con `POST /api/v4/admin/item/table/add/qos_net`
 
 ### Read
 
 Al leer un perfil QoS:
-1. Se obtiene la lista completa desde `GET /api/v3/admin/table/qos_net`
-2. Se busca el perfil específico por ID
+1. Se obtiene el perfil con `POST /api/v4/admin/items/table/qos_net` (con el ID)
+2. Si ya no existe (Isard devuelve `{"id": null}`), se elimina del estado
 
 ### Update
 
 Al actualizar un perfil QoS:
-1. Se envían solo los campos modificados usando `PUT /api/v3/admin/table/update/qos_net`
+1. Se envían solo los campos modificados usando `PUT /api/v4/admin/item/table/update/qos_net`
 2. Se releen los valores actualizados
 
 ### Delete
 
 Al eliminar un perfil QoS:
-1. Se elimina usando `DELETE /api/v3/admin/table/qos_net/{id}`
+1. Se elimina usando `DELETE /api/v4/admin/item/table/qos_net/{id}`. Si ya no existe, no es un error
 
 ## Notas Importantes
 

@@ -61,7 +61,8 @@ resource "isardvdi_media" "restricted_iso" {
 ### Comportamiento de Creación
 
 - Se crea con `POST /api/v4/item/media`, que devuelve el ID del medio.
-- La descarga es **asíncrona**: Isard la hace en segundo plano y Terraform no espera a que termine. El medio pasa por `DownloadStarting` y `Downloading` hasta `Downloaded`.
+- Isard descarga el medio en segundo plano (`DownloadStarting`, `Downloading`, `Downloaded`). Terraform **espera a que termine la descarga** (hasta 60 minutos) antes de dar el recurso por creado, porque Isard no deja adjuntar a desktops ni deployments un medio que aún se está descargando.
+- Si la descarga falla, el apply da error y el medio queda marcado para recrearse en el siguiente apply.
 - Isard descarga el medio en el pool de hipervisores `default`.
 
 ### Actualizaciones

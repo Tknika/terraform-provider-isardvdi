@@ -7,6 +7,47 @@ y este proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+Migración a la API v4 de Isard. Isard 4.0 retiró la API v3, así que esta versión solo
+funciona con Isard 4.0 o posterior; para servidores con API v3 hay que seguir usando la
+0.2.x. Propuesta de versión: **0.3.0** (incluye cambios incompatibles).
+
+### Cambiado
+- **BREAKING CHANGE**: El provider usa la API v4 de Isard (`/api/v4`) y ya no funciona con servidores con API v3.
+- **BREAKING CHANGE** `isardvdi_deployment`: `allowed.roles` y `allowed.categories` quedan obsoletos. La API v4 solo permite dar acceso a un deployment por usuarios y grupos; si tienen valores, el plan da error. Usa `allowed.groups` o `allowed.users`.
+- **BREAKING CHANGE** `isardvdi_deployment`: `user_permissions` solo admite `recreate` (la API v4 no tiene otros permisos).
+- **BREAKING CHANGE** `isardvdi_media`: `kind` solo admite `iso`, `floppy` y `qcow2` (la API v4 ya no acepta `disk`; usa `qcow2`). Se valida en el plan.
+- **BREAKING CHANGE** `isardvdi_media`: en `allowed`, una lista vacía (`[]`) significa ahora "todos", como en Isard; antes se descartaba. Sin definir sigue significando "nadie".
+- **BREAKING CHANGE** `isardvdi_media`: cambiar `description`, `allowed.roles` o `allowed.categories` recrea el media, porque la API v4 no permite editarlos. Antes el cambio se daba por aplicado sin enviarse a Isard.
+- **BREAKING CHANGE** `isardvdi_network`: requiere un usuario con rol admin. Las rutas de redes de usuario están desactivadas en la API v4 y el provider usa la tabla de administración `user_networks`.
+- `isardvdi_vm` e `isardvdi_deployment`: `viewers` pasa de lista a conjunto (set); el orden ya no importa. Los estados existentes se leen sin cambios.
+- `isardvdi_vm`: cambiar `template_id` recrea el desktop (antes no tenía efecto).
+- `isardvdi_templates`: lista los templates propios del usuario autenticado (como la API v3); `category`, `group` y `user_id` son los de ese usuario. `icon` y `desktop_size` quedan obsoletos y siempre son null (la API v4 no los devuelve).
+- `isardvdi_medias`: `path` queda obsoleto y siempre es null (la API v4 no lo devuelve).
+- `isardvdi_deployment`: si Isard rechaza la edición o el borrado por tener desktops arrancados, se detienen con parada forzada, se espera hasta 120 s y se reintenta.
+- `isardvdi_vm`: `force_stop_on_destroy` espera hasta 60 s (antes 10 s). Con la API v4 normalmente no hace falta: Isard ya elimina un desktop encendido.
+
+### Agregado
+- `isardvdi_vm`: modificación sin recrear de `name`, `description`, `vcpus`, `memory`, `network_interfaces`, `isos`, `floppies` y `viewers` (antes `Update` no hacía nada). Isard exige el desktop parado; si no lo está, error claro.
+- `isardvdi_vm`: los `viewers` se envían por fin a Isard (antes se ignoraban).
+- `isardvdi_media`: los grupos y usuarios de `allowed` se cambian sin recrear el media.
+- `isardvdi_network`: `model` se puede cambiar (antes no se enviaba).
+- Detección de cambios hechos fuera de Terraform: hardware de `isardvdi_vm` e `isardvdi_deployment`, usuarios de `isardvdi_deployment`, nombre, descripción y permisos de `isardvdi_media`.
+- Renovación automática del token cuando caduca durante operaciones largas (ya en `main`, #14).
+
+### Arreglado
+- `isardvdi_media`: la creación espera a que termine la descarga (hasta 60 min). Antes, una VM o un deployment que usaba el media recién creado fallaba o perdía la ISO, porque Isard no deja adjuntar un media que aún se está descargando.
+- `isardvdi_media`: el id se obtiene de la respuesta de alta; antes se esperaba 2 s y se buscaba por nombre (fallaba con nombres repetidos).
+- `isardvdi_network_interface`: el borrado externo de una interfaz se detecta y Terraform propone recrearla.
+- `isardvdi_vm` e `isardvdi_deployment`: el id se guarda en el estado nada más crear el recurso, para no dejar recursos huérfanos si falla la lectura posterior.
+- `isardvdi_network`: `description` sin configurar ya no genera diferencias; `metadata_id` se muestra como entero y no cambia entre modificaciones.
+- Data source `isardvdi_users`: `accessed` llega con decimales en la v4 y rompía la lectura.
+- Valores desconocidos tras el apply y diferencias espurias en `isardvdi_vm` e `isardvdi_deployment` (#13).
+- Actualización de deployments (#14) y creación y lectura de `isardvdi_qos_net` e `isardvdi_network_interface` (#15).
+
+### Notas
+- Isard 4.0.0-alpha1 responde 500 en `GET /api/v4/item/deployment/{id}/get-info`, `/info` y `/hardware`. El provider no los usa: lee el hardware de uno de los desktops del deployment.
+- RethinkDB guarda los números como double, así que el `metadata_id` de las redes tiene la precisión de un double (igual que si la red la creara el propio Isard).
+
 ## [0.2.2] - 2026-02-17
 
 ### Agregado

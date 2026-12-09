@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -226,10 +227,25 @@ func (r *mediaResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	// La descarga sigue en segundo plano en Isard; no se espera a que termine.
 	plan.ID = types.StringValue(mediaID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Esperar a que termine la descarga: hasta entonces Isard no deja adjuntar
+	// el media a desktops ni deployments. Si falla, el media queda en el
+	// estado y Terraform lo marca para recrear.
+	if err := r.client.WaitForMediaDownloaded(mediaID, mediaDownloadTimeout); err != nil {
+		resp.Diagnostics.AddError(
+			"Error descargando el media",
+			fmt.Sprintf("El media %s se creó pero su descarga no terminó: %s", mediaID, err.Error()),
+		)
+	}
 }
+
+// mediaDownloadTimeout es lo máximo que se espera a que Isard descargue un media.
+const mediaDownloadTimeout = 60 * time.Minute
 
 func (r *mediaResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state mediaResourceModel

@@ -132,7 +132,19 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   y no aparece como "known after apply" al modificar.
   Probado con Terraform: alta mínima y completa (con un `isardvdi_qos_net` propio), plan sin
   cambios, cambio de nombre y QoS, borrado externo detectado, destroy.
-- [ ] 8.
+- [x] 8. Documentación de recursos y data sources sin rutas v3, README (Isard 4.0, 0.2.x para
+  API v3), ejemplos (13/13 validan) y CHANGELOG en `[Unreleased]` con los cambios
+  incompatibles (versión propuesta: 0.3.0).
+  La prueba conjunta (todos los recursos y data sources en una sola configuración) destapó que
+  una VM o deployment creado justo después de un media lo perdía o fallaba: Isard no deja
+  adjuntar un media que se está descargando. `isardvdi_media` espera ahora a `Downloaded`.
+
+## Pendiente fuera de la migración
+
+- PR #12 (`wait_for_ip` en deployments): escrito para la v3; hay que rehacerlo sobre esta rama.
+- Reportar a Isard el 500 de `get-info`/`info`/`hardware` de deployments (falta el traceback de
+  `isard-apiv4`).
+- Probar `edit-users` con varios usuarios reales (en `prubio` solo existe admin).
 
 Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
 registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop

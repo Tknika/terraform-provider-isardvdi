@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"net/url"
+	"time"
 )
 
 // Media representa un media en Isard VDI
@@ -75,6 +76,29 @@ func (c *Client) GetMedia(mediaID string) (*Media, error) {
 		return nil, err
 	}
 	return &media, nil
+}
+
+// WaitForMediaDownloaded espera a que Isard termine de descargar el media.
+// Hasta entonces Isard no deja usarlo: lo descarta de los desktops y rechaza
+// los deployments que lo incluyen.
+func (c *Client) WaitForMediaDownloaded(mediaID string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		media, err := c.GetMedia(mediaID)
+		if err != nil {
+			return err
+		}
+		switch media.Status {
+		case "Downloaded":
+			return nil
+		case "DownloadFailed", "DownloadFailedInvalidFormat", "deleted", "Deleting":
+			return fmt.Errorf("la descarga del media falló (estado: %s)", media.Status)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timeout esperando la descarga del media después de %s (estado: %s)", timeout, media.Status)
+		}
+		time.Sleep(3 * time.Second)
+	}
 }
 
 // UpdateMediaAllowed cambia los grupos y usuarios que pueden usar el media.

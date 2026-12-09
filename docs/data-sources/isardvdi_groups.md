@@ -293,7 +293,7 @@ resource "isardvdi_network_interface" "shared_network" {
 
 ## Notas
 
-- Este data source requiere permisos de administrador para acceder al endpoint `/api/v3/admin/groups`.
+- Este data source requiere permisos de administrador o manager para acceder al endpoint `/api/v4/admin/items/groups`.
 - Los grupos devueltos incluyen información sobre grupos enlazados (linked groups).
 - Si un grupo no tiene descripción, el campo `description` contendrá un string vacío o un valor por defecto como `"[Default] "`.
 - El filtrado se aplica en el lado del proveedor después de obtener todos los grupos de la API, no en el servidor.
