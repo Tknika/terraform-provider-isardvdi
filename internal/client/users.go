@@ -1,12 +1,6 @@
 package client
 
-import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-)
+import "net/url"
 
 // User representa un usuario en Isard VDI
 type User struct {
@@ -21,7 +15,7 @@ type User struct {
 	Group                   string                 `json:"group,omitempty"`
 	SecondaryGroups         []string               `json:"secondary_groups,omitempty"`
 	Provider                string                 `json:"provider,omitempty"`
-	Accessed                int64                  `json:"accessed,omitempty"`
+	Accessed                float64                `json:"accessed,omitempty"`
 	EmailVerified           interface{}            `json:"email_verified,omitempty"`
 	DisclaimerAcknowledged  interface{}            `json:"disclaimer_acknowledged,omitempty"`
 	RoleName                string                 `json:"role_name,omitempty"`
@@ -70,113 +64,30 @@ type SearchUsersRequest struct {
 }
 
 // GetUsers obtiene la lista de usuarios con información completa
+// (incluye los nombres de rol, categoría y grupo)
 func (c *Client) GetUsers() ([]User, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/admin/users/management/users", c.HostURL)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando petición GET: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo usuarios (status %d): %s", res.StatusCode, string(body))
-	}
-
 	var users []User
-	if err := json.Unmarshal(body, &users); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta: %w", err)
+	if err := c.apiRequest("GET", "/admin/items/users/management/users", nil, &users); err != nil {
+		return nil, err
 	}
-
 	return users, nil
 }
 
-// SearchUsers busca usuarios por término (nombre)
+// SearchUsers busca usuarios por término (nombre). La v4 solo devuelve
+// id, name, uid, category y category_name.
 func (c *Client) SearchUsers(term string) ([]User, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/admin/users/search", c.HostURL)
-
-	searchReq := SearchUsersRequest{
-		Term: term,
-	}
-
-	jsonData, err := json.Marshal(searchReq)
-	if err != nil {
-		return nil, fmt.Errorf("error creando JSON de búsqueda: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", reqURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("error creando petición POST: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando POST: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error buscando usuarios (status %d): %s", res.StatusCode, string(body))
-	}
-
 	var users []User
-	if err := json.Unmarshal(body, &users); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta: %w", err)
+	if err := c.apiRequest("POST", "/admin/items/users/search", SearchUsersRequest{Term: term}, &users); err != nil {
+		return nil, err
 	}
-
 	return users, nil
 }
 
 // GetUser obtiene un usuario específico por ID
 func (c *Client) GetUser(userID string) (*User, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/admin/user/%s", c.HostURL, userID)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando petición GET: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo usuario (status %d): %s", res.StatusCode, string(body))
-	}
-
 	var user User
-	if err := json.Unmarshal(body, &user); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta: %w", err)
+	if err := c.apiRequest("GET", "/admin/item/user/"+url.PathEscape(userID), nil, &user); err != nil {
+		return nil, err
 	}
-
 	return &user, nil
 }

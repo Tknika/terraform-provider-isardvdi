@@ -1,0 +1,75 @@
+# Migración del provider a la API v4 de IsardVDI
+
+Documento de trabajo de la rama `feature/api-v4`. Isard `4.0.0-alpha1` ha retirado la
+API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por completo.
+
+## Lo que no cambia
+
+- **Login**: `POST /authentication/login?provider=form&category_id=...` sigue igual y el
+  token Bearer que devuelve sirve para la v4.
+- **Renovación ante 401** (`reauthTransport`): se mantiene tal cual.
+
+## Mapeo de endpoints
+
+| Área | Función del cliente | v3 | v4 |
+|---|---|---|---|
+| Deployments | `CreateDeployment` | `POST /deployments` | `POST /item/deployment` ⚠️ modelo nuevo |
+| | `GetDeployment` | `GET /deployment/{id}` | `GET /item/deployment/{id}` |
+| | `GetDeploymentInfo` | `GET /deployment/info/{id}` | `GET /item/deployment/{id}/get-info` |
+| | `UpdateDeployment` | `PUT /deployment/{id}` | `PUT /item/deployment/{id}/edit` ⚠️ |
+| | `DeleteDeployment` | `DELETE /deployments/{id}/{permanent}` | `DELETE /item/deployment/{id}?permanent=` |
+| | `Start/StopDeployment` | `PUT /deployments/start\|stop/{id}` | `PUT /item/deployment/{id}/start\|stop` |
+| | `GetTemplateInfo` | `GET /template/{id}` | `GET /item/template/{id}/get-info` |
+| Escritorios | `CreatePersistentDesktop` | `POST /persistent_desktop` | `POST /item/desktop` (`persistent: true`) |
+| | `GetDesktop`, `GetDesktopStatus` | `GET /domain/info/{id}` | `GET /item/desktop/{id}` o `/get-info` |
+| | `DeleteDesktop` | `DELETE /desktop/{id}/true` | `DELETE /item/desktop/{id}` |
+| | `StopDesktop` | `GET /desktop/stop/{id}` | `PUT /item/desktop/{id}/stop` |
+| | `ForceStopDesktop` | `POST /admin/multiple_actions` | `PUT /item/desktop/{id}/force-stop` |
+| Templates | `GetTemplates` | `GET /user/templates` | `GET /items/templates` |
+| Grupos | `GetGroups` | `GET /admin/groups` | `GET /admin/items/groups` |
+| Usuarios | `GetUsers`, `SearchUsers` | `GET /admin/users/management/users`, `POST /admin/users/search` | `GET /admin/items/users/management/users`, `POST /admin/items/users/search` |
+| | `GetUser` | `GET /admin/user/{id}` | `GET /admin/item/user/{id}` |
+| Media | `CreateMedia` | `POST /media` | `POST /item/media` |
+| | `GetMedias` | `GET /media` | `GET /items/media` |
+| | `DeleteMedia` | `DELETE /media/{id}` | `DELETE /item/media/{id}` |
+| Redes de usuario | `Create/Get/Update/DeleteNetwork` | `/user/networks[/{id}]` | ⚠️ sin ruta propia; tabla genérica `user_networks` vía `/admin/item(s)/table/...` (solo admin) |
+| Interfaces | `Create/Get/Update/Delete/ListNetworkInterface(s)` | `/admin/table/.../interfaces` | `/admin/item/table/add/interfaces`, `/admin/items/table/interfaces`, `/admin/item/table/update/interfaces`, `DELETE /admin/item/table/interfaces/{id}` |
+| QoS de red | `Create/Get/Update/DeleteQoSNet` | `/admin/table/.../qos_net` | igual que interfaces, con tabla `qos_net` |
+
+Todas las rutas v4 llevan el prefijo `/api/v4`. Comprobado con el token actual: deployments,
+templates, grupos, media y las tablas `interfaces`, `qos_net`, `users` y `user_networks` responden 200.
+
+## Cambios de modelo relevantes
+
+- **Deployments**: en v4 un deployment no tiene un `template_id` + `desktop_name`, sino una
+  lista `desktops` (`template_id`, `name`, `hardware`, `guest_properties`, `image`, ...). Se
+  puede mantener el esquema actual de Terraform enviando un único elemento en `desktops`.
+- **Allowed** de deployments: solo `groups` y `users` (sin `roles` ni `categories`).
+- **Redes de usuario**: sin endpoint de usuario; habrá que usar la tabla de administración o
+  confirmar con Isard si hay alternativa.
+
+## Orden propuesto
+
+1. Cliente base: helper común de peticiones JSON (hoy cada función repite el mismo código).
+2. Data sources (solo lectura): templates, grupos, usuarios, media, interfaces.
+3. Tablas de administración: `isardvdi_qos_net`, `isardvdi_network_interface`.
+4. `isardvdi_vm` (escritorio persistente).
+5. `isardvdi_media`.
+6. `isardvdi_deployment` (el cambio de modelo más grande).
+7. `isardvdi_network` (redes de usuario).
+8. Ejemplos, documentación y CHANGELOG (versión con cambio incompatible).
+
+Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente.
+
+## Estado
+
+- [x] 1. `apiRequest` en `internal/client/api.go`: JSON, prefijo `/api/v4`, `APIError` con
+  `IsNotFound`/`IsStatus`, `Claims()` (usuario del token JWT) y `FlexString`.
+- [x] 2. Data sources migrados y probados con Terraform contra `prubio.isardvdi.tknika.eus`
+  (groups, users, network_interfaces con datos reales; templates y medias devuelven lista
+  vacía porque el servidor aún no tiene ninguno).
+  - `isardvdi_templates`: lista los templates del usuario (como en v3). `category`, `group` y
+    `user_id` salen del token; `icon` y `desktop_size` ya no existen en v4 → obsoletos, null.
+  - `isardvdi_medias`: `url` sale de `url_web`; `path` ya no existe en v4 → obsoleto, null.
+  - `accessed` de usuarios pasa a ser decimal en v4.
+- [ ] 3–8.

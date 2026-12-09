@@ -14,8 +14,8 @@ type Media struct {
 	ID          string                 `json:"id"`
 	Name        string                 `json:"name"`
 	Description string                 `json:"description,omitempty"`
-	URL         string                 `json:"url-web,omitempty"`
-	URLIsard    interface{}            `json:"url-isard,omitempty"`
+	URL         FlexString             `json:"url_web,omitempty"`
+	URLIsard    interface{}            `json:"url_isard,omitempty"`
 	Kind        string                 `json:"kind"`
 	Status      string                 `json:"status,omitempty"`
 	User        string                 `json:"user"`
@@ -118,36 +118,13 @@ func (c *Client) GetMedia(mediaID string) (*Media, error) {
 
 // GetMedias obtiene la lista de medias del usuario
 func (c *Client) GetMedias() ([]Media, error) {
-	reqURL := fmt.Sprintf("https://%s/api/v3/media", c.HostURL)
-
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creando petición GET: %w", err)
+	var resp struct {
+		Media []Media `json:"media"`
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-
-	res, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("error ejecutando GET: %w", err)
+	if err := c.apiRequest("GET", "/items/media", nil, &resp); err != nil {
+		return nil, err
 	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error leyendo respuesta: %w", err)
-	}
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error obteniendo medias (status %d): %s", res.StatusCode, string(body))
-	}
-
-	var medias []Media
-	if err := json.Unmarshal(body, &medias); err != nil {
-		return nil, fmt.Errorf("error parseando respuesta: %w", err)
-	}
-
-	return medias, nil
+	return resp.Media, nil
 }
 
 // DeleteMedia elimina un media
