@@ -45,7 +45,7 @@ funciona con Isard 4.0 o posterior; para servidores con API v3 hay que seguir us
 - Actualización de deployments (#14) y creación y lectura de `isardvdi_qos_net` e `isardvdi_network_interface` (#15).
 
 ### Notas
-- Isard 4.0.0-alpha1 responde 500 en `GET /api/v4/item/deployment/{id}/get-info`, `/info` y `/hardware`. El provider no los usa: lee el hardware de uno de los desktops del deployment.
+- Los deployments se crean con `reservables: {"vgpus": null}`. Sin ese campo Isard guarda `null` y sus endpoints de información del deployment (`get-info`, `info`, `hardware`, que usa también la interfaz web) fallan con 500 al validar la respuesta.
 - RethinkDB guarda los números como double, así que el `metadata_id` de las redes tiene la precisión de un double (igual que si la red la creara el propio Isard).
 
 ## [0.2.2] - 2026-02-17
