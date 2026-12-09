@@ -27,7 +27,7 @@ funciona con Isard 4.0 o posterior; para servidores con API v3 hay que seguir us
 - `isardvdi_vm`: `force_stop_on_destroy` espera hasta 60 s (antes 10 s). Con la API v4 normalmente no hace falta: Isard ya elimina un desktop encendido.
 
 ### Agregado
-- `isardvdi_deployment`: `wait_for_ip` arranca los desktops tras crear o actualizar el deployment y espera a que reporten su IP (wireguard) antes de terminar el apply, hasta `ip_wait_timeout_seconds` (300 s por defecto). Si se agota el tiempo, el apply no falla: avisa de los desktops sin IP. Las VMs quedan encendidas.
+- `isardvdi_deployment`: `wait_for_ip` arranca los desktops tras crear o actualizar el deployment y espera a que reporten su IP (wireguard) antes de terminar el apply, hasta `ip_wait_timeout_seconds` (300 s por defecto). Si se agota el tiempo, el apply no falla: avisa de los desktops sin IP. Las VMs quedan encendidas. Requiere la interfaz `wireguard` en `network_interfaces` (incluida por defecto); sin ella, el plan da error.
 - `isardvdi_deployment`: atributo de solo lectura `desktops` con el `id`, `name`, `ip`, `user` y `user_name` de cada desktop, para usarlo por ejemplo como inventario de Ansible. Ejemplo en `examples/deployment_with_wireguard_ip`.
 - `isardvdi_vm`: modificación sin recrear de `name`, `description`, `vcpus`, `memory`, `network_interfaces`, `isos`, `floppies` y `viewers` (antes `Update` no hacía nada). Isard exige el desktop parado; si no lo está, error claro.
 - `isardvdi_vm`: los `viewers` se envían por fin a Isard (antes se ignoraban).

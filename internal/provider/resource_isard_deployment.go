@@ -24,8 +24,9 @@ import (
 
 // Ensure the implementation satisfies the expected interfaces.
 var (
-	_ resource.Resource              = &deploymentResource{}
-	_ resource.ResourceWithConfigure = &deploymentResource{}
+	_ resource.Resource                   = &deploymentResource{}
+	_ resource.ResourceWithConfigure      = &deploymentResource{}
+	_ resource.ResourceWithValidateConfig = &deploymentResource{}
 )
 
 // NewDeploymentResource is a helper function to simplify the provider implementation.
@@ -252,7 +253,7 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Si es true, arranca los desktops del deployment tras crearlo/actualizarlo y espera a que reporten IP (wireguard) antes de terminar el apply. Las VMs quedan encendidas (por defecto: false)",
+				MarkdownDescription: "Si es true, arranca los desktops del deployment tras crearlo/actualizarlo y espera a que reporten IP (wireguard) antes de terminar el apply. Las VMs quedan encendidas (por defecto: false). Requiere la interfaz `wireguard` en network_interfaces (incluida por defecto)",
 			},
 			"ip_wait_timeout_seconds": schema.Int64Attribute{
 				Optional:            true,
@@ -293,6 +294,45 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 }
 
 // Configure adds the provider configured client to the resource.
+// wireguardInterfaceID es la interfaz de Isard de la red de wireguard de los
+// invitados (VLAN 4095). Es la única por la que Isard conoce la IP de un
+// desktop: el DHCP de isard-vpn la asigna y la notifica por la MAC.
+const wireguardInterfaceID = "wireguard"
+
+// ValidateConfig comprueba que wait_for_ip solo se use con la interfaz de
+// wireguard: sin ella Isard nunca conoce la IP y el apply esperaría hasta
+// agotar ip_wait_timeout_seconds.
+func (r *deploymentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var waitForIP types.Bool
+	var interfaces types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("wait_for_ip"), &waitForIP)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("network_interfaces"), &interfaces)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Sin network_interfaces se usa el valor por defecto, que incluye
+	// wireguard. Con valores desconocidos (calculados en el apply) no se
+	// puede comprobar todavía.
+	if !waitForIP.ValueBool() || interfaces.IsNull() || interfaces.IsUnknown() {
+		return
+	}
+	var ids []types.String
+	resp.Diagnostics.Append(interfaces.ElementsAs(ctx, &ids, false)...)
+	for _, id := range ids {
+		if id.IsUnknown() || id.ValueString() == wireguardInterfaceID {
+			return
+		}
+	}
+
+	resp.Diagnostics.AddAttributeError(
+		path.Root("network_interfaces"),
+		"wait_for_ip requiere la interfaz wireguard",
+		fmt.Sprintf("Isard solo conoce la IP de un desktop a través de la red de wireguard (interfaz %q). "+
+			"Añádela a network_interfaces o desactiva wait_for_ip.", wireguardInterfaceID),
+	)
+}
+
 func (r *deploymentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
