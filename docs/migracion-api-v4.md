@@ -70,7 +70,7 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
 
 - [x] 1. `apiRequest` en `internal/client/api.go`: JSON, prefijo `/api/v4`, `APIError` con
   `IsNotFound`/`IsStatus`, `Claims()` (usuario del token JWT) y `FlexString`.
-- [x] 2. Data sources migrados y probados con Terraform contra `prubio.isardvdi.tknika.eus`
+- [x] 2. Data sources migrados y probados con Terraform contra el servidor de desarrollo
   (groups, users, network_interfaces con datos reales; templates y medias devuelven lista
   vacía porque el servidor aún no tiene ninguno).
   - `isardvdi_templates`: lista los templates del usuario (como en v3). `category`, `group` y
@@ -144,9 +144,9 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
 - PR #12 (`wait_for_ip` en deployments): escrito para la v3; hay que rehacerlo sobre esta rama.
 - Reportar a Isard el 500 de `get-info`/`info`/`hardware` de deployments (falta el traceback de
   `isard-apiv4`).
-- Probar `edit-users` con varios usuarios reales (en `prubio` solo existe admin).
+- Probar `edit-users` con varios usuarios reales (en el servidor de desarrollo solo existe admin).
 
-Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
+Datos de prueba creados en el servidor de desarrollo (sin catálogo de descargas, porque Isard no está
 registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop
 `tf-base-alpine` (creado desde la ISO con la definición `win10Virtio`, la única
 disponible junto a `win7Virtio`) y template `tf-alpine` a partir de él.
