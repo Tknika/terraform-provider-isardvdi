@@ -66,8 +66,8 @@ func desktopPath(desktopID string, suffix string) string {
 	return "/item/desktop/" + url.PathEscape(desktopID) + suffix
 }
 
-// payload construye el cuerpo de creación/edición con solo los campos fijados.
-func (s DesktopSpec) payload() map[string]interface{} {
+// Payload construye el cuerpo de creación/edición con solo los campos fijados.
+func (s DesktopSpec) Payload() map[string]interface{} {
 	payload := map[string]interface{}{}
 	if s.Name != nil {
 		payload["name"] = *s.Name
@@ -119,7 +119,7 @@ func mediaRefs(ids []string) []map[string]string {
 // CreatePersistentDesktop crea un desktop persistente a partir de un template
 // y devuelve su id.
 func (c *Client) CreatePersistentDesktop(templateID string, spec DesktopSpec) (string, error) {
-	payload := spec.payload()
+	payload := spec.Payload()
 	payload["template_id"] = templateID
 	payload["persistent"] = true
 
@@ -137,7 +137,7 @@ func (c *Client) CreatePersistentDesktop(templateID string, spec DesktopSpec) (s
 
 // EditDesktop modifica un desktop. Isard solo lo permite con el desktop parado.
 func (c *Client) EditDesktop(desktopID string, spec DesktopSpec) error {
-	if err := c.apiRequest("PUT", desktopPath(desktopID, "/edit"), spec.payload(), nil); err != nil {
+	if err := c.apiRequest("PUT", desktopPath(desktopID, "/edit"), spec.Payload(), nil); err != nil {
 		return fmt.Errorf("error editando desktop: %w", err)
 	}
 	return nil

@@ -14,12 +14,14 @@ API v3 (`/api/v3/*` ya no existe), así que el provider deja de funcionar por co
 | Área | Función del cliente | v3 | v4 |
 |---|---|---|---|
 | Deployments | `CreateDeployment` | `POST /deployments` | `POST /item/deployment` ⚠️ modelo nuevo |
-| | `GetDeployment` | `GET /deployment/{id}` | `GET /item/deployment/{id}` |
-| | `GetDeploymentInfo` | `GET /deployment/info/{id}` | `GET /item/deployment/{id}/get-info` |
-| | `UpdateDeployment` | `PUT /deployment/{id}` | `PUT /item/deployment/{id}/edit` ⚠️ |
+| | `GetDeployment` | `GET /deployment/{id}` | `GET /item/deployment/{id}` (template, nombre y estado de cada desktop) |
+| | `GetDeploymentAllowed` (nuevo) | — | `GET /item/deployment/{id}/get-allowed` |
+| | `GetDeploymentInfo` | `GET /deployment/info/{id}` | eliminado: `get-info`, `info` y `hardware` dan 500 en 4.0.0-alpha1; el hardware se lee de un desktop |
+| | `EditDeployment` | `PUT /deployment/{id}` | `PUT /item/deployment/{id}/edit` (parcial, con los campos planos `desktop_name`, `hardware`, `guest_properties`) |
+| | `EditDeploymentUsers` (nuevo) | — | `PUT /item/deployment/{id}/edit-users` |
 | | `DeleteDeployment` | `DELETE /deployments/{id}/{permanent}` | `DELETE /item/deployment/{id}?permanent=` |
 | | `Start/StopDeployment` | `PUT /deployments/start\|stop/{id}` | `PUT /item/deployment/{id}/start\|stop` |
-| | `GetTemplateInfo` | `GET /template/{id}` | `GET /item/template/{id}/get-info` |
+| | `GetTemplateInfo` | `GET /template/{id}` | eliminado: ya no hace falta |
 | Escritorios | `CreatePersistentDesktop` | `POST /persistent_desktop` | `POST /item/desktop` (`persistent: true`) |
 | | `GetDesktop`, `GetDesktopStatus` | `GET /domain/info/{id}` | `GET /item/desktop/{id}/get-info`, `GET /item/desktop/{id}` |
 | | `EditDesktop` (nuevo) | — | `PUT /item/desktop/{id}/edit` |
@@ -105,7 +107,27 @@ Cada paso se prueba contra el servidor de desarrollo antes de pasar al siguiente
   Probado con Terraform: kind no válido rechazado, alta con y sin allowed, plan sin cambios,
   cambio de grupos/usuarios, cambio de roles → recreación, cambio externo de permisos y
   borrado externo detectados, destroy.
-- [ ] 6–8.
+- [x] 6. `isardvdi_deployment`: alta con un único elemento en `desktops` (el esquema de
+  Terraform no cambia). La edición es parcial: ya no hay que leer el deployment entero y
+  reenviarlo (`completeUpdatePayload` eliminado). Cambios de grupos/usuarios con
+  `edit-users`, que borra los desktops de quien pierde el acceso. 428 (VMs arrancadas) al
+  editar o borrar: parada forzada, espera y reintento.
+  - `allowed.roles` y `allowed.categories` obsoletos: la v4 no los admite en deployments;
+    con valores, error en el plan.
+  - `viewers` pasa a set; `user_permissions` solo admite `recreate`.
+  - Read detecta cambios externos de nombre, descripción, visibilidad, `desktop_name`,
+    usuarios y hardware (leído del primer desktop).
+  - **Fallo de Isard 4.0.0-alpha1:** `GET /item/deployment/{id}/get-info`, `/info` y
+    `/hardware` responden 500 ("Failed to retrieve deployment") con deployments creados por
+    la API. Pendiente de ver el traceback en los logs de `isard-apiv4`.
+  Probado con Terraform: plan con roles rechazado, alta, plan sin cambios, cambio de
+  hardware/nombres/viewers, cambio de grupos a usuarios, visibilidad, edición con desktops
+  arrancados, cambio externo detectado y corregido, valores por defecto, borrado externo,
+  destroy con desktops arrancados.
+- [ ] 7–8.
+
+Para el paso 7: el código de Isard v4 tiene `routes/user_networks.py`, así que puede que sí
+haya rutas de usuario para las redes (revisar antes de usar la tabla de administración).
 
 Datos de prueba creados en `prubio` (sin catálogo de descargas, porque Isard no está
 registrado): media `alpine-virt-3.21` (ISO de Alpine 3.21 virt), desktop

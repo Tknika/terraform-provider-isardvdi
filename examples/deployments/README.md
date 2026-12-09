@@ -9,7 +9,7 @@ Un deployment en Isard VDI permite crear múltiples desktops a partir de una pla
 - Proporcionar desktops a un equipo o departamento completo
 - Crear entornos de desarrollo/prueba para grupos específicos
 - Distribuir escritorios virtuales a estudiantes o participantes de un curso
-- Gestionar desktops con configuraciones específicas para diferentes roles
+- Gestionar desktops con configuraciones específicas para diferentes grupos de usuarios
 
 ## Características del Ejemplo
 
@@ -61,8 +61,8 @@ Puedes personalizar los deployments modificando:
 
 - **Recursos de Hardware**: Ajusta `vcpus` y `memory` según tus necesidades
 - **Visibilidad**: Cambia `visible` para controlar si los desktops son visibles inmediatamente
-- **Permisos**: Modifica `user_permissions` para definir qué pueden hacer los usuarios
-- **Criterios de Asignación**: Usa `users`, `groups`, `categories` o `roles` en el bloque `allowed`
+- **Permisos**: `user_permissions = ["recreate"]` permite a los usuarios recrear su desktop (es el único permiso que admite la API v4)
+- **Criterios de Asignación**: Usa `users` o `groups` en el bloque `allowed` (la API v4 no admite `roles` ni `categories` en deployments)
 
 ## Outputs
 

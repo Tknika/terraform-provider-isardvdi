@@ -42,7 +42,7 @@ resource "isardvdi_deployment" "custom_hardware" {
   }
 }
 
-# Deployment para una categoría completa
+# Deployment para un grupo completo
 resource "isardvdi_deployment" "category_deployment" {
   name         = "Deployment Estudiantes"
   description  = "Desktops para todos los estudiantes"
@@ -51,10 +51,10 @@ resource "isardvdi_deployment" "category_deployment" {
   visible      = true
 
   allowed = {
-    categories = ["category-students-uuid"]
+    groups = ["group-students-uuid"]
   }
-  
-  user_permissions = ["viewer", "desktop_start"]
+
+  user_permissions = ["recreate"]
 }
 
 # Deployment con múltiples interfaces de red
@@ -150,7 +150,7 @@ resource "isardvdi_deployment" "windows_deployment" {
   ] : []
 
   allowed = {
-    roles = ["admin", "advanced"]
+    groups = ["group-uuid"]
   }
 }
 
@@ -182,25 +182,25 @@ resource "isardvdi_deployment" "all_viewers" {
 - `name` (String) Nombre del deployment. Mínimo 4 caracteres, máximo 50.
 - `template_id` (String) ID de la plantilla a utilizar para crear los desktops del deployment. **Nota:** Cambiar este valor forzará la recreación del deployment.
 - `desktop_name` (String) Nombre base para los desktops creados en el deployment.
-- `allowed` (Block, Requerido) Configuración de usuarios, grupos, categorías y roles permitidos para acceder a este deployment. Ver [Allowed](#allowed) más abajo.
+- `allowed` (Object, Requerido) Usuarios y grupos para los que se crea un desktop. Ver [Allowed](#nested-schema-para-allowed) más abajo.
 
 ### Opcionales
 
 - `description` (String) Descripción del deployment. Máximo 255 caracteres.
 - `visible` (Boolean) Si los desktops del deployment son visibles para los usuarios. Por defecto: `false`.
-- `vcpus` (Number) Número de CPUs virtuales para los desktops. Si no se especifica, usa el valor del template.
-- `memory` (Number) Memoria RAM en GB para los desktops. Si no se especifica, usa el valor del template.
-- `network_interfaces` (List of String) Lista de IDs de interfaces de red a utilizar. Si no se especifica, usa las del template.
+- `vcpus` (Number) Número de CPUs virtuales para los desktops. Por defecto: `2`.
+- `memory` (Number) Memoria RAM en GB para los desktops. Por defecto: `2`.
+- `network_interfaces` (List of String) Lista de IDs de interfaces de red a utilizar. Por defecto: `["default", "wireguard"]`.
 - `isos` (List of String) Lista de IDs de medios ISO a adjuntar a los desktops del deployment. Estos aparecerán como unidades de CD/DVD en cada VM creada.
 - `floppies` (List of String) Lista de IDs de medios floppy a adjuntar a los desktops del deployment. Raramente usado en VMs modernas.
-- `viewers` (List of String) Lista de viewers habilitados para los desktops. Si no se especifica, usa los viewers del template. Valores disponibles:
+- `viewers` (Set of String) Conjunto de viewers habilitados para los desktops (el orden no importa). Si no se especifica, usa los viewers del template. Valores disponibles:
   - `browser_rdp` - Visor RDP en el navegador
   - `browser_vnc` - Visor VNC en el navegador (noVNC)
   - `file_rdpgw` - Archivo RDP con gateway
   - `file_rdpvpn` - Archivo RDP con VPN
   - `file_spice` - Visor SPICE (archivo de configuración)
-- `user_permissions` (List of String) Lista de permisos de usuario para el deployment.
-- `force_stop_on_destroy` (Boolean) Si es `true`, detiene todas las máquinas virtuales del deployment antes de eliminarlo usando parada forzada y espera hasta 120 segundos a que se detengan completamente. Por defecto: `false`. Nota: El proveedor también maneja automáticamente el error 428 (VMs no detenidas) reintentando la eliminación después de detener las VMs, incluso cuando este parámetro es `false`.
+- `user_permissions` (List of String) Permisos de los usuarios sobre sus desktops. La API v4 solo admite `recreate` (permite a cada usuario recrear su desktop).
+- `force_stop_on_destroy` (Boolean) Si es `true`, detiene todas las máquinas virtuales del deployment antes de eliminarlo usando parada forzada y espera hasta 120 segundos a que se detengan completamente. Por defecto: `false`. Nota: si Isard rechaza el borrado porque hay VMs arrancadas (error 428), el proveedor las detiene y reintenta igualmente.
 
 ### Atributos de Solo Lectura
 
@@ -208,16 +208,18 @@ resource "isardvdi_deployment" "all_viewers" {
 
 ## Nested Schema para `allowed`
 
-El bloque `allowed` configura qué usuarios, grupos, categorías o roles tienen acceso al deployment:
+El bloque `allowed` configura para qué usuarios y grupos se crea un desktop del deployment:
 
 ### Opcionales
 
-- `roles` (List of String) Lista de roles permitidos (por ejemplo: `["admin", "manager"]`)
-- `categories` (List of String) Lista de IDs de categorías permitidas
-- `groups` (List of String) Lista de IDs de grupos permitidos
-- `users` (List of String) Lista de IDs de usuarios permitidos
+- `groups` (List of String) Lista de IDs de grupos permitidos. Vacía o sin definir: ningún grupo.
+- `users` (List of String) Lista de IDs de usuarios permitidos. Vacía o sin definir: ningún usuario.
+- `roles` (List of String) **Obsoleto.** La API v4 no permite dar acceso a un deployment por rol: solo se acepta vacío o sin definir.
+- `categories` (List of String) **Obsoleto.** La API v4 no permite dar acceso a un deployment por categoría: solo se acepta vacío o sin definir.
 
-**Nota:** Al menos uno de estos campos debe especificarse en el bloque `allowed`.
+**Nota:** Debe haber al menos un grupo o un usuario. El propietario del deployment (el usuario con el que se autentica el proveedor) siempre tiene su propio desktop, aunque no aparezca en `users`.
+
+Cambiar `groups` o `users` no recrea el deployment: Isard borra los desktops de quien deja de tener acceso y crea los de los nuevos usuarios.
 
 ## Viewers Disponibles
 
@@ -266,12 +268,12 @@ terraform import isardvdi_deployment.example deployment-uuid-123
 - **Hardware:** Si especificas `vcpus`, `memory` o `network_interfaces`, estos valores sobrescriben los del template para todos los desktops del deployment.
 - **Visibilidad:** El atributo `visible` controla si los desktops son visibles inmediatamente para los usuarios o si están ocultos hasta que sean habilitados.
 - **Eliminación:** Al eliminar un deployment, todos los desktops asociados también serán eliminados permanentemente.
-- **Manejo Automático de VMs en Ejecución:** Si al intentar eliminar un deployment las VMs están en ejecución (error 428), el proveedor automáticamente:
-  1. Detendrá todas las VMs del deployment usando parada forzada
-  2. Esperará hasta 60 segundos a que se detengan
-  3. Si no se detienen en ese tiempo, esperará 10 segundos adicionales
-  4. Reintentará la eliminación del deployment
-  
-  Este comportamiento es automático y no requiere configuración, funcionando independientemente del valor de `force_stop_on_destroy`.
+- **Manejo Automático de VMs en Ejecución:** Isard no permite editar ni eliminar un deployment con VMs arrancadas (error 428). En ese caso el proveedor automáticamente:
+  1. Detiene todas las VMs del deployment con parada forzada
+  2. Espera hasta 120 segundos a que se detengan
+  3. Reintenta la operación
+
+  Tras una edición, las VMs quedan paradas. Este comportamiento no requiere configuración y funciona independientemente del valor de `force_stop_on_destroy`.
 - **Force Stop on Destroy:** Si `force_stop_on_destroy` está habilitado, Terraform detendrá las VMs proactivamente antes de intentar eliminar. Esto puede ser más rápido en algunos casos, pero no es estrictamente necesario gracias al manejo automático del error 428.
-- **Actualización:** Algunos cambios en el deployment pueden requerir que los desktops estén detenidos. Terraform te informará si esto es necesario.
+- **Actualización:** Los cambios se aplican sin recrear el deployment (salvo `template_id`), enviando solo lo que cambia. Los cambios hechos fuera de Terraform (nombre, descripción, visibilidad, hardware, usuarios) se detectan en el siguiente plan; el hardware se lee del primer desktop del deployment.
+- **Un solo tipo de desktop:** La API v4 permite deployments con varios tipos de desktop (varios templates). El proveedor gestiona deployments de un único tipo; si se importa uno con varios, solo gestiona el primero y muestra un aviso.

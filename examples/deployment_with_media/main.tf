@@ -29,7 +29,7 @@ resource "isardvdi_deployment" "training_with_tools" {
   isos = ["tools-iso-id"]
   
   allowed = {
-    roles = ["user"]
+    groups = ["group-id"]
   }
 }
 
@@ -52,7 +52,6 @@ resource "isardvdi_deployment" "lab_deployment" {
   ]
   
   allowed = {
-    roles  = ["advanced", "user"]
     groups = ["students-group-id"]
   }
 }
@@ -87,7 +86,7 @@ resource "isardvdi_deployment" "windows_deployment" {
   )
   
   allowed = {
-    roles = ["admin", "advanced"]
+    groups = ["group-id"]
   }
 }
 
@@ -113,7 +112,7 @@ resource "isardvdi_deployment" "conditional_deployment" {
   isos = [data.isardvdi_medias.required_iso.medias[0].id]
   
   allowed = {
-    roles = ["user"]
+    groups = ["group-id"]
   }
 }
 
